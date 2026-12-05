@@ -11,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Shield,
   Users,
   X,
   XCircle,
@@ -199,9 +198,11 @@ export function MasterPage() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-sky-400">
-              <Shield className="h-5 w-5" />
-            </div>
+            <img
+              src="/xire-logo.png"
+              alt="XIRE"
+              className="h-10 w-10 rounded-xl object-contain"
+            />
             <div>
               <h1 className="text-lg font-bold text-slate-900">
                 XIRE 2.0 · Panel MASTER

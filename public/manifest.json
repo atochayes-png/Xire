@@ -1,0 +1,15 @@
+{
+  "name": "XIRE",
+  "short_name": "XIRE",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/xire-logo.png",
+      "sizes": "2048x2048",
+      "type": "image/png"
+    }
+  ]
+}

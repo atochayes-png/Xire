@@ -9,7 +9,6 @@ import {
   Lock,
   LogOut,
   Phone,
-  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatearCelularMX } from '@/lib/phone';
@@ -101,9 +100,11 @@ export function AuthPage() {
     <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10">
       <div className="w-full max-w-md space-y-6">
         <div className="text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900 text-sky-400 shadow-sm">
-            <ShieldCheck className="h-6 w-6" />
-          </div>
+          <img
+            src="/xire-logo.png"
+            alt="XIRE"
+            className="mx-auto h-16 w-16 rounded-2xl object-contain"
+          />
           <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-900">
             XIRE 2.0
           </h1>
