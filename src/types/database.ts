@@ -31,6 +31,12 @@ export interface OrdenItemDetalle {
   precio: number;
   cantidad: number;
   subtotal: number;
+  variante?: string;
+}
+
+export interface ProductoVariante {
+  etiqueta: string;
+  precio: number;
 }
 
 export interface DatosCobroEmpresa {
@@ -155,6 +161,7 @@ export interface Database {
           costo_insumo: number;
           controlar_stock: boolean;
           stock_actual: number;
+          atributos_extra: Json | null;
           activo: boolean;
           created_at?: string;
           updated_at?: string;
@@ -170,6 +177,7 @@ export interface Database {
           costo_insumo?: number;
           controlar_stock?: boolean;
           stock_actual?: number;
+          atributos_extra?: Json | null;
           activo?: boolean;
           created_at?: string;
           updated_at?: string;
@@ -185,6 +193,7 @@ export interface Database {
           costo_insumo?: number;
           controlar_stock?: boolean;
           stock_actual?: number;
+          atributos_extra?: Json | null;
           activo?: boolean;
           created_at?: string;
           updated_at?: string;

@@ -3,7 +3,9 @@ import {
   AlertCircle,
   CheckCircle2,
   Edit3,
+  FileSpreadsheet,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Package,
   Plus,
@@ -14,9 +16,15 @@ import {
   X,
 } from 'lucide-react';
 import { uploadXireMediaImage } from '@/lib/branding';
+import {
+  buildAtributosExtraConVariantes,
+  getPrecioYVariantesItem,
+  parseVariantesCatalogo,
+} from '@/lib/catalogo';
 import { formatearMonedaMXN } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
-import type { CatalogoItem, PerfilUsuario } from '@/types/database';
+import type { CatalogoItem, PerfilUsuario, ProductoVariante } from '@/types/database';
+import { ImportarCatalogoModal } from './ImportarCatalogoModal';
 
 interface CatalogoSectionProps {
   empresaId: string;
@@ -52,6 +60,7 @@ export function CatalogoSection({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<CatalogoItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -67,6 +76,9 @@ export function CatalogoSection({
   const [controlarStock, setControlarStock] = useState(false);
   const [stockActual, setStockActual] = useState('0');
   const [activo, setActivo] = useState(true);
+  const [variantesForm, setVariantesForm] = useState<
+    { uid: string; etiqueta: string; precio: string }[]
+  >([]);
 
   const categorias = useMemo(() => {
     const set = new Set<string>();
@@ -108,6 +120,7 @@ export function CatalogoSection({
     setControlarStock(false);
     setStockActual('0');
     setActivo(true);
+    setVariantesForm([]);
     setModalOpen(true);
   }
 
@@ -123,6 +136,14 @@ export function CatalogoSection({
     setControlarStock(Boolean(item.controlar_stock));
     setStockActual(String(item.stock_actual ?? 0));
     setActivo(Boolean(item.activo));
+    const existingVars = parseVariantesCatalogo(item.atributos_extra);
+    setVariantesForm(
+      existingVars.map((v, idx) => ({
+        uid: `var-${idx}-${Date.now()}`,
+        etiqueta: v.etiqueta,
+        precio: String(v.precio),
+      }))
+    );
     setModalOpen(true);
   }
 
@@ -162,7 +183,7 @@ export function CatalogoSection({
 
     const cleanNombre = nombre.trim();
     const cleanCategoria = categoria.trim() || 'General';
-    const numPrecio = Number(precio);
+    const numPrecio = precio.trim() === '' ? 0 : Number(precio);
     const numCosto = Number(costoInsumo || 0);
     const numStock = Math.max(0, Math.floor(Number(stockActual || 0)));
 
@@ -171,7 +192,10 @@ export function CatalogoSection({
       return;
     }
 
-    if (!Number.isFinite(numPrecio) || numPrecio < 0) {
+    if (
+      variantesForm.length === 0 &&
+      (precio.trim() === '' || !Number.isFinite(numPrecio) || numPrecio < 0)
+    ) {
       setFormError('Ingresa un precio válido mayor o igual a 0.');
       return;
     }
@@ -183,15 +207,45 @@ export function CatalogoSection({
 
     setSaving(true);
 
+    const variantesLimpias: ProductoVariante[] = [];
+    for (const v of variantesForm) {
+      const etq = v.etiqueta.trim();
+      const pr = Number(v.precio);
+      if (!etq && v.precio.trim() === '') continue;
+      if (!etq || !Number.isFinite(pr) || pr < 0) {
+        setFormError(
+          'Cada variante debe tener una etiqueta y un precio válido mayor o igual a 0.'
+        );
+        setSaving(false);
+        return;
+      }
+      variantesLimpias.push({
+        etiqueta: etq,
+        precio: Math.round(pr * 100) / 100,
+      });
+    }
+
+    const precioFinal =
+      variantesLimpias.length > 0
+        ? variantesLimpias.reduce(
+            (min, v) => (v.precio < min ? v.precio : min),
+            variantesLimpias[0].precio
+          )
+        : numPrecio;
+
     const payload = {
       nombre: cleanNombre,
       descripcion: descripcion.trim() || null,
       categoria: cleanCategoria,
       imagen_url: imagenUrl.trim() || null,
-      precio: numPrecio,
+      precio: precioFinal,
       costo_insumo: numCosto,
       controlar_stock: controlarStock,
       stock_actual: controlarStock ? numStock : 0,
+      atributos_extra: buildAtributosExtraConVariantes(
+        editingItem?.atributos_extra ?? null,
+        variantesLimpias
+      ),
       activo,
     };
 
@@ -261,14 +315,24 @@ export function CatalogoSection({
         </div>
 
         {canEdit && (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
-          >
-            <Plus className="h-4 w-4" />
-            Nuevo producto / servicio
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50"
+            >
+              <FileSpreadsheet className="h-4 w-4 text-slate-600" />
+              Importar masivo (Excel / Texto)
+            </button>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
+            >
+              <Plus className="h-4 w-4" />
+              Nuevo producto / servicio
+            </button>
+          </div>
         )}
       </div>
 
@@ -360,7 +424,9 @@ export function CatalogoSection({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {itemsFiltrados.map((item) => {
-                  const margen = Number(item.precio) - Number(item.costo_insumo ?? 0);
+                  const { precioBase, tieneVariantes, variantes } =
+                    getPrecioYVariantesItem(item);
+                  const margen = precioBase - Number(item.costo_insumo ?? 0);
                   return (
                     <tr
                       key={item.id}
@@ -399,7 +465,25 @@ export function CatalogoSection({
                         </span>
                       </td>
                       <td className="px-5 py-3.5 font-bold text-slate-900">
-                        {formatearMonedaMXN(item.precio)}
+                        {tieneVariantes ? (
+                          <div>
+                            <p className="text-[11px] font-medium text-slate-500">
+                              Desde
+                            </p>
+                            <p>{formatearMonedaMXN(precioBase)}</p>
+                            <span
+                              title={variantes
+                                .map((v) => `${v.etiqueta}: ${formatearMonedaMXN(v.precio)}`)
+                                .join(' · ')}
+                              className="mt-1 inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700"
+                            >
+                              <Layers className="h-3 w-3" />
+                              {variantes.length} variantes
+                            </span>
+                          </div>
+                        ) : (
+                          formatearMonedaMXN(item.precio)
+                        )}
                       </td>
                       <td className="px-5 py-3.5 text-xs text-slate-600">
                         <p>{formatearMonedaMXN(item.costo_insumo)}</p>
@@ -623,13 +707,13 @@ export function CatalogoSection({
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-medium text-slate-700">
-                    Precio de venta (MXN) *
+                    Precio de venta (MXN) {variantesForm.length === 0 ? '*' : ''}
                   </label>
                   <input
                     type="number"
                     step="0.01"
                     min="0"
-                    required
+                    required={variantesForm.length === 0}
                     value={precio}
                     onChange={(e) => setPrecio(e.target.value)}
                     placeholder="0.00"
@@ -661,6 +745,90 @@ export function CatalogoSection({
                 >
                   {formatearMonedaMXN(margenEstimado)}
                 </span>
+              </div>
+
+              {/* Variantes / Presentaciones */}
+              <div className="space-y-2.5 rounded-xl border border-slate-200 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">
+                      Variantes / presentaciones (opcional)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Si agregas presentaciones, el precio base será el menor de ellas.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVariantesForm((prev) => [
+                        ...prev,
+                        {
+                          uid: `var-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          etiqueta: '',
+                          precio: '',
+                        },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Agregar
+                  </button>
+                </div>
+
+                {variantesForm.length > 0 && (
+                  <div className="space-y-2">
+                    {variantesForm.map((v) => (
+                      <div key={v.uid} className="grid grid-cols-12 items-center gap-2">
+                        <input
+                          type="text"
+                          value={v.etiqueta}
+                          onChange={(e) =>
+                            setVariantesForm((prev) =>
+                              prev.map((row) =>
+                                row.uid === v.uid
+                                  ? { ...row, etiqueta: e.target.value }
+                                  : row
+                              )
+                            )
+                          }
+                          placeholder="Ej. 30 ml · 33%"
+                          className="col-span-7 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-sky-500"
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={v.precio}
+                          onChange={(e) =>
+                            setVariantesForm((prev) =>
+                              prev.map((row) =>
+                                row.uid === v.uid
+                                  ? { ...row, precio: e.target.value }
+                                  : row
+                              )
+                            )
+                          }
+                          placeholder="$"
+                          className="col-span-4 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-sky-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVariantesForm((prev) =>
+                              prev.filter((row) => row.uid !== v.uid)
+                            )
+                          }
+                          className="col-span-1 flex justify-center rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          aria-label="Eliminar variante"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-3 rounded-xl border border-slate-200 p-3.5">
@@ -739,6 +907,18 @@ export function CatalogoSection({
             </form>
           </div>
         </div>
+      )}
+      {/* Modal Importar Masivo */}
+      {importModalOpen && (
+        <ImportarCatalogoModal
+          empresaId={empresaId}
+          categoriasExistentes={categorias}
+          onClose={() => setImportModalOpen(false)}
+          onImported={async () => {
+            await onRefreshData();
+            setImportModalOpen(false);
+          }}
+        />
       )}
     </div>
   );

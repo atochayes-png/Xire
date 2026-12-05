@@ -21,6 +21,7 @@ import {
   formatearMonedaMXN,
   generarFolioTicket,
 } from '@/lib/format';
+import { getPrecioYVariantesItem } from '@/lib/catalogo';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -32,6 +33,7 @@ import type {
   Orden,
   OrdenItemDetalle,
   PerfilUsuario,
+  ProductoVariante,
 } from '@/types/database';
 
 interface OrdenesSectionProps {
@@ -108,6 +110,30 @@ function parseOrdenItems(raw: Json): OrdenItemDetalle[] {
   return parsed;
 }
 
+interface PosCartEntry {
+  itemId: string;
+  varianteEtiqueta?: string;
+  precio: number;
+  cantidad: number;
+}
+
+function getPosCartKey(itemId: string, varianteEtiqueta?: string): string {
+  return varianteEtiqueta ? `${itemId}::${varianteEtiqueta}` : itemId;
+}
+
+function getTotalQtyInPosCart(
+  cart: Record<string, PosCartEntry>,
+  itemId: string
+): number {
+  let total = 0;
+  for (const entry of Object.values(cart)) {
+    if (entry.itemId === itemId) {
+      total += entry.cantidad;
+    }
+  }
+  return total;
+}
+
 export function OrdenesSection({
   empresaId,
   perfil,
@@ -127,7 +153,7 @@ export function OrdenesSection({
   // POS state
   const [searchCatalogo, setSearchCatalogo] = useState('');
   const [categoriaFiltro, setCategoriaFiltro] = useState('Todas');
-  const [carrito, setCarrito] = useState<Record<string, number>>({});
+  const [carrito, setCarrito] = useState<Record<string, PosCartEntry>>({});
   const [clienteNombre, setClienteNombre] = useState('');
   const [clienteCelular, setClienteCelular] = useState('');
   const [metodoPago, setMetodoPago] = useState<MetodoPago>('efectivo');
@@ -175,15 +201,33 @@ export function OrdenesSection({
   }, [categoriaFiltro, itemsActivos, searchCatalogo]);
 
   const carritoDetalle = useMemo(() => {
-    const rows: { item: CatalogoItem; cantidad: number; subtotal: number }[] = [];
-    for (const [itemId, cantidad] of Object.entries(carrito)) {
-      if (cantidad <= 0) continue;
-      const found = itemsActivos.find((i) => i.id === itemId);
+    const rows: {
+      cartKey: string;
+      item: CatalogoItem;
+      varianteEtiqueta?: string;
+      variantes: ProductoVariante[];
+      concepto: string;
+      precioUnitario: number;
+      cantidad: number;
+      subtotal: number;
+    }[] = [];
+    for (const [cartKey, entry] of Object.entries(carrito)) {
+      if (entry.cantidad <= 0) continue;
+      const found = itemsActivos.find((i) => i.id === entry.itemId);
       if (!found) continue;
+      const { variantes } = getPrecioYVariantesItem(found);
+      const concepto = entry.varianteEtiqueta
+        ? `${found.nombre} (${entry.varianteEtiqueta})`
+        : found.nombre;
       rows.push({
+        cartKey,
         item: found,
-        cantidad,
-        subtotal: Number(found.precio) * cantidad,
+        varianteEtiqueta: entry.varianteEtiqueta,
+        variantes,
+        concepto,
+        precioUnitario: entry.precio,
+        cantidad: entry.cantidad,
+        subtotal: entry.precio * entry.cantidad,
       });
     }
     return rows;
@@ -228,37 +272,82 @@ export function OrdenesSection({
     });
   }, [estadoFiltro, ordenes, searchOrdenes]);
 
-  function addItemToCart(item: CatalogoItem) {
+  function addItemToCart(item: CatalogoItem, variante?: ProductoVariante) {
     setPosError(null);
     setPosSuccess(null);
+    const key = getPosCartKey(item.id, variante?.etiqueta);
+    const unitPrice = variante ? variante.precio : Number(item.precio) || 0;
+
     setCarrito((prev) => {
-      const current = prev[item.id] ?? 0;
-      if (item.controlar_stock && current + 1 > item.stock_actual) {
+      const totalItemQty = getTotalQtyInPosCart(prev, item.id);
+      if (item.controlar_stock && totalItemQty + 1 > item.stock_actual) {
         setPosError(
           `Stock insuficiente para "${item.nombre}" (disponible: ${item.stock_actual}).`
         );
         return prev;
       }
-      return { ...prev, [item.id]: current + 1 };
+      const existing = prev[key];
+      return {
+        ...prev,
+        [key]: {
+          itemId: item.id,
+          varianteEtiqueta: variante?.etiqueta,
+          precio: unitPrice,
+          cantidad: (existing?.cantidad ?? 0) + 1,
+        },
+      };
     });
   }
 
-  function updateCartQty(item: CatalogoItem, delta: number) {
+  function updateCartQty(cartKey: string, item: CatalogoItem, delta: number) {
     setPosError(null);
     setCarrito((prev) => {
-      const nextQty = (prev[item.id] ?? 0) + delta;
+      const existing = prev[cartKey];
+      if (!existing) return prev;
+      const nextQty = existing.cantidad + delta;
       if (nextQty <= 0) {
         const copy = { ...prev };
-        delete copy[item.id];
+        delete copy[cartKey];
         return copy;
       }
-      if (item.controlar_stock && nextQty > item.stock_actual) {
-        setPosError(
-          `Solo hay ${item.stock_actual} unidades disponibles de "${item.nombre}".`
-        );
-        return prev;
+      if (delta > 0 && item.controlar_stock) {
+        const totalItemQty = getTotalQtyInPosCart(prev, item.id);
+        if (totalItemQty + delta > item.stock_actual) {
+          setPosError(
+            `Solo hay ${item.stock_actual} unidades disponibles de "${item.nombre}".`
+          );
+          return prev;
+        }
       }
-      return { ...prev, [item.id]: nextQty };
+      return {
+        ...prev,
+        [cartKey]: { ...existing, cantidad: nextQty },
+      };
+    });
+  }
+
+  function switchCartVariant(
+    oldCartKey: string,
+    item: CatalogoItem,
+    nextVariante: ProductoVariante
+  ) {
+    setPosError(null);
+    const nextKey = getPosCartKey(item.id, nextVariante.etiqueta);
+    if (nextKey === oldCartKey) return;
+
+    setCarrito((prev) => {
+      const current = prev[oldCartKey];
+      if (!current) return prev;
+      const copy = { ...prev };
+      delete copy[oldCartKey];
+      const existingTarget = copy[nextKey];
+      copy[nextKey] = {
+        itemId: item.id,
+        varianteEtiqueta: nextVariante.etiqueta,
+        precio: nextVariante.precio,
+        cantidad: (existingTarget?.cantidad ?? 0) + current.cantidad,
+      };
+      return copy;
     });
   }
 
@@ -342,10 +431,11 @@ export function OrdenesSection({
     const folioTicket = generarFolioTicket(ordenesHoyCount);
     const itemsPayload: OrdenItemDetalle[] = carritoDetalle.map((row) => ({
       item_id: row.item.id,
-      nombre: row.item.nombre,
-      precio: Number(row.item.precio),
+      nombre: row.concepto,
+      precio: row.precioUnitario,
       cantidad: row.cantidad,
       subtotal: row.subtotal,
+      ...(row.varianteEtiqueta ? { variante: row.varianteEtiqueta } : {}),
     }));
 
     setSubmittingOrder(true);
@@ -376,14 +466,22 @@ export function OrdenesSection({
       return;
     }
 
-    // Descontar inventario si el producto controla stock
+    // Descontar inventario si el producto controla stock (agregando por item_id)
+    const qtyByItemId = new Map<string, { item: CatalogoItem; qty: number }>();
     for (const row of carritoDetalle) {
       if (!row.item.controlar_stock) continue;
-      const nextStock = Math.max(0, row.item.stock_actual - row.cantidad);
+      const prev = qtyByItemId.get(row.item.id);
+      qtyByItemId.set(row.item.id, {
+        item: row.item,
+        qty: (prev?.qty ?? 0) + row.cantidad,
+      });
+    }
+    for (const { item, qty } of qtyByItemId.values()) {
+      const nextStock = Math.max(0, item.stock_actual - qty);
       await supabase
         .from('catalogo_items')
         .update({ stock_actual: nextStock })
-        .eq('id', row.item.id)
+        .eq('id', item.id)
         .eq('empresa_id', empresaId);
     }
 
@@ -556,8 +654,98 @@ export function OrdenesSection({
             ) : (
               <div className="grid gap-2.5 sm:grid-cols-2">
                 {catalogoFiltrado.map((item) => {
-                  const qtyInCart = carrito[item.id] ?? 0;
+                  const qtyInCart = getTotalQtyInPosCart(carrito, item.id);
                   const sinStock = item.controlar_stock && item.stock_actual <= 0;
+                  const { precioBase, tieneVariantes, variantes } =
+                    getPrecioYVariantesItem(item);
+
+                  if (tieneVariantes) {
+                    return (
+                      <div
+                        key={item.id}
+                        className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
+                          sinStock
+                            ? 'border-slate-200 bg-slate-50 opacity-60'
+                            : qtyInCart > 0
+                              ? 'border-sky-400 bg-sky-50/40 ring-1 ring-sky-400/40'
+                              : 'border-slate-200 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {item.imagen_url && (
+                              <img
+                                src={item.imagen_url}
+                                alt={item.nombre}
+                                className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 object-cover"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-slate-900">
+                                {item.nombre}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {item.categoria || 'General'} · Desde{' '}
+                                <span className="font-semibold text-slate-700">
+                                  {formatearMonedaMXN(precioBase)}
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+                          {qtyInCart > 0 && (
+                            <span className="btn-brand-accent inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-xs font-bold">
+                              {qtyInCart}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {variantes.map((v) => {
+                            const vKey = getPosCartKey(item.id, v.etiqueta);
+                            const vQty = carrito[vKey]?.cantidad ?? 0;
+                            return (
+                              <button
+                                key={v.etiqueta}
+                                type="button"
+                                disabled={sinStock}
+                                onClick={() => addItemToCart(item, v)}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed ${
+                                  vQty > 0
+                                    ? 'border-sky-500 bg-sky-100 text-sky-900'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-300 hover:bg-sky-50'
+                                }`}
+                              >
+                                <span>{v.etiqueta}</span>
+                                <span className="font-bold text-slate-900">
+                                  {formatearMonedaMXN(v.precio)}
+                                </span>
+                                {vQty > 0 && (
+                                  <span className="rounded bg-sky-600 px-1 text-[10px] font-bold text-white">
+                                    {vQty}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {item.controlar_stock && (
+                          <div className="mt-2 flex justify-end">
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                                sinStock
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {sinStock ? 'Agotado' : `Stock: ${item.stock_actual}`}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
                   return (
                     <button
                       key={item.id}
@@ -662,48 +850,80 @@ export function OrdenesSection({
                 </div>
               ) : (
                 <ul className="max-h-56 space-y-2 overflow-y-auto pr-1">
-                  {carritoDetalle.map(({ item, cantidad, subtotal }) => (
-                    <li
-                      key={item.id}
-                      className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-slate-900">
-                          {item.nombre}
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {formatearMonedaMXN(item.precio)} c/u
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
-                          <button
-                            type="button"
-                            onClick={() => updateCartQty(item, -1)}
-                            className="p-1 text-slate-600 hover:bg-slate-100"
-                            aria-label="Disminuir cantidad"
-                          >
-                            <Minus className="h-3 w-3" />
-                          </button>
-                          <span className="min-w-6 text-center text-xs font-bold text-slate-900">
-                            {cantidad}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => updateCartQty(item, 1)}
-                            className="p-1 text-slate-600 hover:bg-slate-100"
-                            aria-label="Aumentar cantidad"
-                          >
-                            <Plus className="h-3 w-3" />
-                          </button>
+                  {carritoDetalle.map(
+                    ({
+                      cartKey,
+                      item,
+                      varianteEtiqueta,
+                      variantes,
+                      concepto,
+                      precioUnitario,
+                      cantidad,
+                      subtotal,
+                    }) => (
+                      <li
+                        key={cartKey}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-semibold text-slate-900">
+                            {concepto}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {formatearMonedaMXN(precioUnitario)} c/u
+                          </p>
+                          {variantes.length > 0 && (
+                            <select
+                              aria-label={`Cambiar presentación de ${item.nombre}`}
+                              value={varianteEtiqueta ?? ''}
+                              onChange={(e) => {
+                                const nextVar = variantes.find(
+                                  (v) => v.etiqueta === e.target.value
+                                );
+                                if (nextVar) {
+                                  switchCartVariant(cartKey, item, nextVar);
+                                }
+                              }}
+                              className="mt-1 max-w-full rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 outline-none focus:border-sky-500"
+                            >
+                              {variantes.map((v) => (
+                                <option key={v.etiqueta} value={v.etiqueta}>
+                                  {v.etiqueta} · {formatearMonedaMXN(v.precio)}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </div>
-                        <span className="w-20 text-right text-xs font-bold text-slate-900">
-                          {formatearMonedaMXN(subtotal)}
-                        </span>
-                      </div>
-                    </li>
-                  ))}
+
+                        <div className="flex items-center gap-2">
+                          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(cartKey, item, -1)}
+                              className="p-1 text-slate-600 hover:bg-slate-100"
+                              aria-label="Disminuir cantidad"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="min-w-6 text-center text-xs font-bold text-slate-900">
+                              {cantidad}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateCartQty(cartKey, item, 1)}
+                              className="p-1 text-slate-600 hover:bg-slate-100"
+                              aria-label="Aumentar cantidad"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <span className="w-20 text-right text-xs font-bold text-slate-900">
+                            {formatearMonedaMXN(subtotal)}
+                          </span>
+                        </div>
+                      </li>
+                    )
+                  )}
                 </ul>
               )}
 

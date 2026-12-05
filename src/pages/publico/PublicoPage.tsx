@@ -28,6 +28,7 @@ import {
   parseDatosCobro,
   parseIdentidadVisual,
 } from '@/lib/branding';
+import { getPrecioYVariantesItem } from '@/lib/catalogo';
 import {
   formatearMonedaMXN,
   generarFolioTicket,
@@ -39,6 +40,7 @@ import type {
   Empresa,
   Json,
   OrdenItemDetalle,
+  ProductoVariante,
 } from '@/types/database';
 
 type PublicoEmpresa = Pick<
@@ -57,6 +59,30 @@ interface ConfirmedOrderSummary {
   total: number;
   items: OrdenItemDetalle[];
   notas: string;
+}
+
+interface PublicoCartEntry {
+  itemId: string;
+  varianteEtiqueta?: string;
+  precio: number;
+  cantidad: number;
+}
+
+function getPublicoCartKey(itemId: string, varianteEtiqueta?: string): string {
+  return varianteEtiqueta ? `${itemId}::${varianteEtiqueta}` : itemId;
+}
+
+function getTotalQtyInPublicoCart(
+  cart: Record<string, PublicoCartEntry>,
+  itemId: string
+): number {
+  let total = 0;
+  for (const entry of Object.values(cart)) {
+    if (entry.itemId === itemId) {
+      total += entry.cantidad;
+    }
+  }
+  return total;
 }
 
 function buildLocationHref(ubicacion: string): string {
@@ -112,7 +138,10 @@ export function PublicoPage() {
   const [categoriaFiltro, setCategoriaFiltro] = useState('Todas');
 
   // Carrito y checkout
-  const [carrito, setCarrito] = useState<Record<string, number>>({});
+  const [carrito, setCarrito] = useState<Record<string, PublicoCartEntry>>({});
+  const [selectedVarianteByItem, setSelectedVarianteByItem] = useState<
+    Record<string, string>
+  >({});
   const [cartOpen, setCartOpen] = useState(false);
   const [clienteNombre, setClienteNombre] = useState('');
   const [clienteCelular, setClienteCelular] = useState('');
@@ -244,15 +273,30 @@ export function PublicoPage() {
   }, [catalogo, categoriaFiltro, searchTerm]);
 
   const carritoDetalle = useMemo(() => {
-    const rows: { item: CatalogoItem; cantidad: number; subtotal: number }[] = [];
-    for (const [itemId, cantidad] of Object.entries(carrito)) {
-      if (cantidad <= 0) continue;
-      const item = catalogo.find((i) => i.id === itemId);
+    const rows: {
+      cartKey: string;
+      item: CatalogoItem;
+      varianteEtiqueta?: string;
+      concepto: string;
+      precioUnitario: number;
+      cantidad: number;
+      subtotal: number;
+    }[] = [];
+    for (const [cartKey, entry] of Object.entries(carrito)) {
+      if (entry.cantidad <= 0) continue;
+      const item = catalogo.find((i) => i.id === entry.itemId);
       if (!item) continue;
+      const concepto = entry.varianteEtiqueta
+        ? `${item.nombre} (${entry.varianteEtiqueta})`
+        : item.nombre;
       rows.push({
+        cartKey,
         item,
-        cantidad,
-        subtotal: Number(item.precio) * cantidad,
+        varianteEtiqueta: entry.varianteEtiqueta,
+        concepto,
+        precioUnitario: entry.precio,
+        cantidad: entry.cantidad,
+        subtotal: entry.precio * entry.cantidad,
       });
     }
     return rows;
@@ -268,37 +312,57 @@ export function PublicoPage() {
     [carritoDetalle]
   );
 
-  function addToCart(item: CatalogoItem) {
+  function addToCart(item: CatalogoItem, variante?: ProductoVariante) {
     setCheckoutError(null);
+    const key = getPublicoCartKey(item.id, variante?.etiqueta);
+    const unitPrice = variante ? variante.precio : Number(item.precio) || 0;
+
     setCarrito((prev) => {
-      const current = prev[item.id] ?? 0;
-      if (item.controlar_stock && current + 1 > item.stock_actual) {
+      const totalItemQty = getTotalQtyInPublicoCart(prev, item.id);
+      if (item.controlar_stock && totalItemQty + 1 > item.stock_actual) {
         return prev;
       }
-      return { ...prev, [item.id]: current + 1 };
+      const existing = prev[key];
+      return {
+        ...prev,
+        [key]: {
+          itemId: item.id,
+          varianteEtiqueta: variante?.etiqueta,
+          precio: unitPrice,
+          cantidad: (existing?.cantidad ?? 0) + 1,
+        },
+      };
     });
   }
 
-  function updateQty(item: CatalogoItem, delta: number) {
+  function updateQty(cartKey: string, item: CatalogoItem, delta: number) {
     setCheckoutError(null);
     setCarrito((prev) => {
-      const next = (prev[item.id] ?? 0) + delta;
+      const existing = prev[cartKey];
+      if (!existing) return prev;
+      const next = existing.cantidad + delta;
       if (next <= 0) {
         const copy = { ...prev };
-        delete copy[item.id];
+        delete copy[cartKey];
         return copy;
       }
-      if (item.controlar_stock && next > item.stock_actual) {
-        return prev;
+      if (delta > 0 && item.controlar_stock) {
+        const totalItemQty = getTotalQtyInPublicoCart(prev, item.id);
+        if (totalItemQty + delta > item.stock_actual) {
+          return prev;
+        }
       }
-      return { ...prev, [item.id]: next };
+      return {
+        ...prev,
+        [cartKey]: { ...existing, cantidad: next },
+      };
     });
   }
 
-  function removeFromCart(itemId: string) {
+  function removeFromCart(cartKey: string) {
     setCarrito((prev) => {
       const copy = { ...prev };
-      delete copy[itemId];
+      delete copy[cartKey];
       return copy;
     });
   }
@@ -347,10 +411,11 @@ export function PublicoPage() {
 
     const itemsPayload: OrdenItemDetalle[] = carritoDetalle.map((row) => ({
       item_id: row.item.id,
-      nombre: row.item.nombre,
-      precio: Number(row.item.precio),
+      nombre: row.concepto,
+      precio: row.precioUnitario,
       cantidad: row.cantidad,
       subtotal: row.subtotal,
+      ...(row.varianteEtiqueta ? { variante: row.varianteEtiqueta } : {}),
     }));
 
     const folioTicket = generarFolioTicket(Math.floor(Math.random() * 900));
@@ -671,10 +736,25 @@ export function PublicoPage() {
         ) : (
           <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {catalogoFiltrado.map((item) => {
-              const qty = carrito[item.id] ?? 0;
+              const { precioBase, tieneVariantes, variantes } =
+                getPrecioYVariantesItem(item);
+              const selectedVariante = tieneVariantes
+                ? (variantes.find(
+                    (v) => v.etiqueta === selectedVarianteByItem[item.id]
+                  ) ?? variantes[0])
+                : undefined;
+              const activeCartKey = getPublicoCartKey(
+                item.id,
+                selectedVariante?.etiqueta
+              );
+              const qty = carrito[activeCartKey]?.cantidad ?? 0;
+              const totalItemQty = getTotalQtyInPublicoCart(carrito, item.id);
               const agotado = item.controlar_stock && item.stock_actual <= 0;
               const stockLimitReached =
-                item.controlar_stock && qty >= item.stock_actual;
+                item.controlar_stock && totalItemQty >= item.stock_actual;
+              const precioMostrado = selectedVariante
+                ? selectedVariante.precio
+                : Number(item.precio) || 0;
 
               return (
                 <article
@@ -729,15 +809,82 @@ export function PublicoPage() {
                           {item.descripcion}
                         </p>
                       )}
+
+                      {tieneVariantes && (
+                        <div className="mt-3 space-y-1.5">
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            Presentación:
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {variantes.map((v) => {
+                              const isSelected =
+                                selectedVariante?.etiqueta === v.etiqueta;
+                              const vKey = getPublicoCartKey(item.id, v.etiqueta);
+                              const vQty = carrito[vKey]?.cantidad ?? 0;
+                              return (
+                                <button
+                                  key={v.etiqueta}
+                                  type="button"
+                                  disabled={agotado}
+                                  onClick={() =>
+                                    setSelectedVarianteByItem((prev) => ({
+                                      ...prev,
+                                      [item.id]: v.etiqueta,
+                                    }))
+                                  }
+                                  style={
+                                    isSelected
+                                      ? {
+                                          borderColor: identidad.color_acento,
+                                          backgroundColor: hexToRgba(
+                                            identidad.color_acento,
+                                            0.12
+                                          ),
+                                          color: identidad.color_primario,
+                                        }
+                                      : undefined
+                                  }
+                                  className={`inline-flex min-h-8 items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-semibold transition disabled:cursor-not-allowed ${
+                                    isSelected
+                                      ? 'shadow-2xs'
+                                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span>{v.etiqueta}</span>
+                                  <span className="opacity-75">
+                                    · {formatearMonedaMXN(v.precio)}
+                                  </span>
+                                  {vQty > 0 && (
+                                    <span
+                                      className="ml-0.5 rounded-full px-1.5 py-0.2 text-[10px] font-bold"
+                                      style={{
+                                        backgroundColor: identidad.color_primario,
+                                        color: primaryFg,
+                                      }}
+                                    >
+                                      {vQty}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-3">
                       <div>
+                        {tieneVariantes && (
+                          <p className="text-[11px] font-semibold text-slate-500">
+                            Desde {formatearMonedaMXN(precioBase)}
+                          </p>
+                        )}
                         <p
                           className="text-lg font-extrabold"
                           style={{ color: identidad.color_primario }}
                         >
-                          {formatearMonedaMXN(item.precio)}
+                          {formatearMonedaMXN(precioMostrado)}
                         </p>
                         {item.controlar_stock && !agotado && (
                           <p className="text-[11px] text-slate-500">
@@ -758,7 +905,7 @@ export function PublicoPage() {
                         <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
                           <button
                             type="button"
-                            onClick={() => updateQty(item, -1)}
+                            onClick={() => updateQty(activeCartKey, item, -1)}
                             className="flex h-7 w-7 items-center justify-center rounded-lg bg-white text-slate-700 shadow-2xs hover:bg-slate-100"
                             aria-label={`Quitar ${item.nombre}`}
                           >
@@ -770,7 +917,7 @@ export function PublicoPage() {
                           <button
                             type="button"
                             disabled={stockLimitReached}
-                            onClick={() => updateQty(item, 1)}
+                            onClick={() => updateQty(activeCartKey, item, 1)}
                             style={{
                               backgroundColor: identidad.color_acento,
                               color: accentFg,
@@ -784,7 +931,7 @@ export function PublicoPage() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => addToCart(item)}
+                          onClick={() => addToCart(item, selectedVariante)}
                           style={{
                             backgroundColor: identidad.color_primario,
                             color: primaryFg,
@@ -985,63 +1132,77 @@ export function PublicoPage() {
                 <form onSubmit={handleConfirmOrder} className="space-y-4">
                   {/* Items */}
                   <ul className="space-y-2">
-                    {carritoDetalle.map(({ item, cantidad, subtotal }) => {
-                      const limitReached =
-                        item.controlar_stock && cantidad >= item.stock_actual;
-                      return (
-                        <li
-                          key={item.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs font-bold text-slate-900">
-                              {item.nombre}
-                            </p>
-                            <p className="text-[11px] text-slate-500">
-                              {formatearMonedaMXN(item.precio)} c/u
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
-                              <button
-                                type="button"
-                                onClick={() => updateQty(item, -1)}
-                                className="p-1.5 text-slate-600 hover:bg-slate-100"
-                                aria-label="Disminuir"
-                              >
-                                <Minus className="h-3 w-3" />
-                              </button>
-                              <span className="min-w-6 text-center text-xs font-bold text-slate-900">
-                                {cantidad}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={limitReached}
-                                onClick={() => updateQty(item, 1)}
-                                className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
-                                aria-label="Aumentar"
-                              >
-                                <Plus className="h-3 w-3" />
-                              </button>
+                    {carritoDetalle.map(
+                      ({
+                        cartKey,
+                        item,
+                        concepto,
+                        precioUnitario,
+                        cantidad,
+                        subtotal,
+                      }) => {
+                        const totalItemQty = getTotalQtyInPublicoCart(
+                          carrito,
+                          item.id
+                        );
+                        const limitReached =
+                          item.controlar_stock &&
+                          totalItemQty >= item.stock_actual;
+                        return (
+                          <li
+                            key={cartKey}
+                            className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-bold text-slate-900">
+                                {concepto}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {formatearMonedaMXN(precioUnitario)} c/u
+                              </p>
                             </div>
 
-                            <span className="w-20 text-right text-xs font-bold text-slate-900">
-                              {formatearMonedaMXN(subtotal)}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
+                                <button
+                                  type="button"
+                                  onClick={() => updateQty(cartKey, item, -1)}
+                                  className="p-1.5 text-slate-600 hover:bg-slate-100"
+                                  aria-label="Disminuir"
+                                >
+                                  <Minus className="h-3 w-3" />
+                                </button>
+                                <span className="min-w-6 text-center text-xs font-bold text-slate-900">
+                                  {cantidad}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={limitReached}
+                                  onClick={() => updateQty(cartKey, item, 1)}
+                                  className="p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                                  aria-label="Aumentar"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                </button>
+                              </div>
 
-                            <button
-                              type="button"
-                              onClick={() => removeFromCart(item.id)}
-                              className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                              aria-label="Eliminar producto"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
+                              <span className="w-20 text-right text-xs font-bold text-slate-900">
+                                {formatearMonedaMXN(subtotal)}
+                              </span>
+
+                              <button
+                                type="button"
+                                onClick={() => removeFromCart(cartKey)}
+                                className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                aria-label="Eliminar producto"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      }
+                    )}
                   </ul>
 
                   <div className="flex items-center justify-between rounded-xl bg-slate-100 px-4 py-2.5">
