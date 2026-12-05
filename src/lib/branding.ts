@@ -16,6 +16,27 @@ export interface IdentidadVisualParsed {
   mensaje_bienvenida: string;
 }
 
+export const DEFAULT_IDENTIDAD_VISUAL: IdentidadVisualParsed = {
+  logo_url: '',
+  color_primario: DEFAULT_BRAND_PRIMARY,
+  color_acento: DEFAULT_BRAND_ACCENT,
+  whatsapp: '',
+  ubicacion: '',
+  mensaje_bienvenida: '',
+};
+
+export interface DatosCobroParsed {
+  banco: string;
+  clabe: string;
+  titular: string;
+}
+
+export const DEFAULT_DATOS_COBRO: DatosCobroParsed = {
+  banco: '',
+  clabe: '',
+  titular: '',
+};
+
 export interface PaletaSugerida {
   id: string;
   nombre: string;
@@ -89,14 +110,25 @@ export function hexToRgba(hexColor: string, alpha: number): string {
 export function parseIdentidadVisual(
   raw: Json | null | undefined
 ): IdentidadVisualParsed {
-  const obj = leerJsonObjeto(raw);
+  const obj = { ...DEFAULT_IDENTIDAD_VISUAL, ...leerJsonObjeto(raw) };
   return {
-    logo_url: (obj.logo_url ?? '').trim(),
+    logo_url: String(obj.logo_url ?? '').trim(),
     color_primario: normalizeHexColor(obj.color_primario, DEFAULT_BRAND_PRIMARY),
     color_acento: normalizeHexColor(obj.color_acento, DEFAULT_BRAND_ACCENT),
-    whatsapp: (obj.whatsapp ?? '').replace(/\D/g, ''),
-    ubicacion: (obj.ubicacion ?? '').trim(),
-    mensaje_bienvenida: (obj.mensaje_bienvenida ?? '').trim(),
+    whatsapp: String(obj.whatsapp ?? '').replace(/\D/g, ''),
+    ubicacion: String(obj.ubicacion ?? '').trim(),
+    mensaje_bienvenida: String(obj.mensaje_bienvenida ?? '').trim(),
+  };
+}
+
+export function parseDatosCobro(
+  raw: Json | null | undefined
+): DatosCobroParsed {
+  const obj = { ...DEFAULT_DATOS_COBRO, ...leerJsonObjeto(raw) };
+  return {
+    banco: String(obj.banco ?? '').trim(),
+    clabe: String(obj.clabe ?? '').replace(/\D/g, ''),
+    titular: String(obj.titular ?? '').trim(),
   };
 }
 

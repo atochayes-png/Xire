@@ -60,11 +60,24 @@ export function fechaLocalHoyInput(): string {
 }
 
 export function leerJsonObjeto(json: Json | null | undefined): Record<string, string> {
-  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+  let source: unknown = json;
+
+  if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (!trimmed) return {};
+    try {
+      source = JSON.parse(trimmed) as unknown;
+    } catch {
+      return {};
+    }
+  }
+
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
     return {};
   }
+
   const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(json)) {
+  for (const [key, value] of Object.entries(source)) {
     if (typeof value === 'string') {
       result[key] = value;
     } else if (typeof value === 'number' || typeof value === 'boolean') {

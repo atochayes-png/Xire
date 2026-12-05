@@ -23,6 +23,7 @@ import {
   hexToRgba,
   normalizeHexColor,
   PALETAS_MARCA_SUGERIDAS,
+  parseDatosCobro,
   parseIdentidadVisual,
   uploadXireMediaImage,
 } from '@/lib/branding';
@@ -83,7 +84,7 @@ export function ConfiguracionSection({
     syncedEmpresaIdRef.current = empresa.id;
 
     const identidad = parseIdentidadVisual(empresa.identidad_visual);
-    const cobro = leerJsonObjeto(empresa.datos_cobro);
+    const cobro = parseDatosCobro(empresa.datos_cobro);
     const fiscales = leerJsonObjeto(empresa.datos_fiscales);
 
     setLogoUrl(identidad.logo_url);
@@ -93,9 +94,9 @@ export function ConfiguracionSection({
     setUbicacion(identidad.ubicacion);
     setMensajeBienvenida(identidad.mensaje_bienvenida);
 
-    setBanco(cobro.banco ?? '');
-    setClabe(cobro.clabe ?? '');
-    setTitular(cobro.titular ?? '');
+    setBanco(cobro.banco);
+    setClabe(cobro.clabe);
+    setTitular(cobro.titular);
 
     setRfc(fiscales.rfc ?? '');
     setRazonSocial(fiscales.razon_social ?? '');

@@ -74,11 +74,22 @@ export function PanelPage() {
     );
   }, [perfil]);
 
+  const identidad = useMemo(
+    () => parseIdentidadVisual(empresa?.identidad_visual),
+    [empresa?.identidad_visual]
+  );
+
+  const brandCssVars = useMemo(() => getBrandCssVars(identidad), [identidad]);
+
   useEffect(() => {
     if (perfil && !canAccessSection(perfil.rol, activeSection)) {
       setActiveSection('inicio');
     }
   }, [activeSection, perfil]);
+
+  useEffect(() => {
+    setLogoLoadError(false);
+  }, [identidad.logo_url]);
 
   const loadPanelData = useCallback(
     async (isBackgroundRefresh = false) => {
@@ -237,17 +248,8 @@ export function PanelPage() {
 
   const publicHref = empresa ? `/negocio/${empresa.slug}` : '#';
   const mobileBottomItems = navItems.slice(0, 4);
-  const identidad = useMemo(
-    () => parseIdentidadVisual(empresa?.identidad_visual),
-    [empresa?.identidad_visual]
-  );
-  const brandCssVars = useMemo(() => getBrandCssVars(identidad), [identidad]);
   const brandLogoSrc =
     identidad.logo_url && !logoLoadError ? identidad.logo_url : '/xire-logo.png';
-
-  useEffect(() => {
-    setLogoLoadError(false);
-  }, [identidad.logo_url]);
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-white">

@@ -25,12 +25,12 @@ import {
   getBrandCssVars,
   getContrastTextColor,
   hexToRgba,
+  parseDatosCobro,
   parseIdentidadVisual,
 } from '@/lib/branding';
 import {
   formatearMonedaMXN,
   generarFolioTicket,
-  leerJsonObjeto,
 } from '@/lib/format';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -215,7 +215,7 @@ export function PublicoPage() {
     [identidad.color_acento]
   );
   const datosCobro = useMemo(
-    () => leerJsonObjeto(empresa?.datos_cobro),
+    () => parseDatosCobro(empresa?.datos_cobro),
     [empresa?.datos_cobro]
   );
 
