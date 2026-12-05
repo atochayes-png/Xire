@@ -3,6 +3,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type DragEvent,
 } from 'react';
 import {
   AlertCircle,
@@ -10,11 +11,14 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  FileImage,
   FileSpreadsheet,
   FileText,
   Layers,
   Loader2,
   Plus,
+  RefreshCw,
+  ScanText,
   Sparkles,
   Trash2,
   Upload,
@@ -27,6 +31,12 @@ import {
   parsearTextoCatalogo,
   type CatalogoImportDraftRow,
 } from '@/lib/catalogo';
+import {
+  esArchivoMediaSoportado,
+  extraerTextoDeArchivosMedia,
+  type MediaExtractionProgress,
+  type MediaFileExtractionSummary,
+} from '@/lib/catalogoMedia';
 import { formatearMonedaMXN } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
 import type { ProductoVariante } from '@/types/database';
@@ -72,7 +82,7 @@ export function ImportarCatalogoModal({
   onClose,
   onImported,
 }: ImportarCatalogoModalProps) {
-  const [activeTab, setActiveTab] = useState<'texto' | 'archivo'>('texto');
+  const [activeTab, setActiveTab] = useState<'texto' | 'archivo' | 'media'>('texto');
 
   // Entrada Pestaña A (Pegado Inteligente)
   const [textoCrudo, setTextoCrudo] = useState('');
@@ -83,6 +93,18 @@ export function ImportarCatalogoModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [archivoNombre, setArchivoNombre] = useState<string | null>(null);
   const [parsingFile, setParsingFile] = useState(false);
+
+  // Entrada Pestaña C (PDF o Imagen con OCR)
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const [mediaDragging, setMediaDragging] = useState(false);
+  const [parsingMedia, setParsingMedia] = useState(false);
+  const [mediaProgress, setMediaProgress] =
+    useState<MediaExtractionProgress | null>(null);
+  const [mediaSummaries, setMediaSummaries] = useState<
+    MediaFileExtractionSummary[]
+  >([]);
+  const [mediaExtractedText, setMediaExtractedText] = useState('');
+  const [mediaTextOpen, setMediaTextOpen] = useState(false);
 
   // Tabla de revisión editable
   const [draftRows, setDraftRows] = useState<CatalogoImportDraftRow[]>([]);
@@ -199,6 +221,151 @@ export function ImportarCatalogoModal({
     } finally {
       setParsingFile(false);
     }
+  }
+
+  function aplicarTextoExtraidoATabla(
+    texto: string,
+    origenEtiqueta?: string
+  ): number {
+    const precioBaseNum = defaultPrecio.trim() === '' ? 0 : Number(defaultPrecio);
+    if (!Number.isFinite(precioBaseNum) || precioBaseNum < 0) {
+      setErrorMsg(
+        'El precio base por defecto debe ser un número mayor o igual a 0.'
+      );
+      return 0;
+    }
+
+    const parsed = parsearTextoCatalogo(
+      texto,
+      defaultCategoria.trim() || 'General',
+      precioBaseNum
+    );
+
+    if (parsed.length === 0) {
+      setDraftRows([]);
+      setErrorMsg(
+        'Se extrajo texto, pero no se detectaron productos válidos. Puedes revisar y ajustar el texto extraído en el acordeón de abajo.'
+      );
+      setMediaTextOpen(true);
+      return 0;
+    }
+
+    setDraftRows(parsed);
+    setInfoMsg(
+      `${origenEtiqueta ? `${origenEtiqueta}: ` : ''}Se detectaron ${
+        parsed.length
+      } ${
+        parsed.length === 1 ? 'producto listo' : 'productos listos'
+      } para revisar.`
+    );
+    return parsed.length;
+  }
+
+  async function procesarArchivosMedia(fileList: FileList | File[]) {
+    const allFiles = Array.from(fileList);
+    if (allFiles.length === 0 || parsingMedia) return;
+
+    const validFiles = allFiles.filter(esArchivoMediaSoportado);
+    const rejectedCount = allFiles.length - validFiles.length;
+
+    if (validFiles.length === 0) {
+      setErrorMsg(
+        'Formato no compatible. Sube archivos .pdf, .jpg, .jpeg, .png o .webp.'
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setParsingMedia(true);
+    setMediaProgress(null);
+    setMediaSummaries([]);
+
+    try {
+      const { combinedText, summaries } = await extraerTextoDeArchivosMedia(
+        validFiles,
+        (progress) => setMediaProgress(progress)
+      );
+
+      setMediaSummaries(summaries);
+      setMediaExtractedText(combinedText);
+
+      if (!combinedText.trim()) {
+        setDraftRows([]);
+        const hasEmptyPdf = summaries.some(
+          (s) => s.fileType === 'pdf' && s.emptyWarning
+        );
+        setErrorMsg(
+          hasEmptyPdf
+            ? 'No se encontró texto seleccionable en el archivo (si tu PDF es escaneado como imagen, súbelo en JPG/PNG/WEBP para leerlo con OCR).'
+            : 'No se pudo reconocer texto legible en los archivos seleccionados.'
+        );
+        return;
+      }
+
+      const resumenArchivos = `${validFiles.length} ${
+        validFiles.length === 1 ? 'archivo procesado' : 'archivos procesados'
+      }`;
+      const detectados = aplicarTextoExtraidoATabla(combinedText, resumenArchivos);
+
+      if (rejectedCount > 0 && detectados > 0) {
+        setInfoMsg(
+          `${resumenArchivos} (${rejectedCount} archivo(s) con formato no soportado omitidos): se detectaron ${detectados} productos listos para revisar.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Error al procesar PDF o imagen: ${err.message}`
+          : 'No se pudieron leer los archivos PDF o imagen.'
+      );
+    } finally {
+      setParsingMedia(false);
+      setMediaProgress(null);
+    }
+  }
+
+  async function handleMediaInputChange(event: ChangeEvent<HTMLInputElement>) {
+    const files = event.target.files;
+    if (!files || files.length === 0) return;
+    const picked = Array.from(files);
+    event.target.value = '';
+    await procesarArchivosMedia(picked);
+  }
+
+  function handleMediaDragOver(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!parsingMedia) {
+      setMediaDragging(true);
+    }
+  }
+
+  function handleMediaDragLeave(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    setMediaDragging(false);
+  }
+
+  async function handleMediaDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    setMediaDragging(false);
+    if (parsingMedia) return;
+    const files = event.dataTransfer?.files;
+    if (files && files.length > 0) {
+      await procesarArchivosMedia(files);
+    }
+  }
+
+  function handleReprocesarTextoMedia() {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    if (!mediaExtractedText.trim()) {
+      setErrorMsg('El texto extraído está vacío. Agrega al menos una línea de producto.');
+      return;
+    }
+    aplicarTextoExtraidoATabla(mediaExtractedText, 'Texto ajustado');
   }
 
   function handleUpdateRow(
@@ -358,12 +525,12 @@ export function ImportarCatalogoModal({
               Importar Catálogo Masivo
             </h3>
             <p className="text-xs text-slate-500">
-              Carga decenas de productos en segundos pegando texto o subiendo un archivo Excel / CSV.
+              Carga decenas de productos en segundos pegando texto, subiendo Excel/CSV o extrayendo desde PDF e imágenes.
             </p>
           </div>
           <button
             type="button"
-            disabled={importing}
+            disabled={importing || parsingMedia}
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
             aria-label="Cerrar importador"
@@ -375,11 +542,12 @@ export function ImportarCatalogoModal({
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
           {/* Pestañas */}
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+          <div className="flex w-fit max-w-full flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
             <button
               type="button"
+              disabled={parsingMedia}
               onClick={() => setActiveTab('texto')}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60 ${
                 activeTab === 'texto'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -390,8 +558,9 @@ export function ImportarCatalogoModal({
             </button>
             <button
               type="button"
+              disabled={parsingMedia}
               onClick={() => setActiveTab('archivo')}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60 ${
                 activeTab === 'archivo'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -399,6 +568,19 @@ export function ImportarCatalogoModal({
             >
               <FileSpreadsheet className="h-3.5 w-3.5" />
               Archivo Excel / CSV (.xlsx, .xls, .csv)
+            </button>
+            <button
+              type="button"
+              disabled={parsingMedia}
+              onClick={() => setActiveTab('media')}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60 ${
+                activeTab === 'media'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ScanText className="h-3.5 w-3.5" />
+              Subir PDF o Imagen (.pdf, .jpg, .png, .webp)
             </button>
           </div>
 
@@ -474,7 +656,7 @@ export function ImportarCatalogoModal({
                 </button>
               </div>
             </div>
-          ) : (
+          ) : activeTab === 'archivo' ? (
             <div className="space-y-3">
               <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/70 p-6 text-center">
                 <FileSpreadsheet className="h-9 w-9 text-slate-400" />
@@ -528,6 +710,166 @@ export function ImportarCatalogoModal({
                   </button>
                 </div>
               </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div
+                onDragOver={handleMediaDragOver}
+                onDragLeave={handleMediaDragLeave}
+                onDrop={(e) => void handleMediaDrop(e)}
+                className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition ${
+                  mediaDragging
+                    ? 'border-sky-500 bg-sky-50/70'
+                    : 'border-slate-300 bg-slate-50/70'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-slate-400">
+                  <FileText className="h-8 w-8" />
+                  <FileImage className="h-8 w-8" />
+                </div>
+                <p className="mt-2 text-sm font-semibold text-slate-800">
+                  Arrastra y suelta aquí tus archivos PDF o imágenes, o selecciónalos
+                </p>
+                <p className="mt-1 max-w-xl text-xs text-slate-500">
+                  Puedes subir <strong>1 o varios archivos a la vez</strong> (`.pdf`, `.jpg`, `.jpeg`, `.png`, `.webp`).
+                  Todo se procesa 100% en tu navegador sin enviar archivos a servidores externos.
+                </p>
+
+                <input
+                  ref={mediaInputRef}
+                  type="file"
+                  multiple
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                  onChange={(e) => void handleMediaInputChange(e)}
+                  className="hidden"
+                />
+
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={parsingMedia}
+                    onClick={() => mediaInputRef.current?.click()}
+                    className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
+                  >
+                    {parsingMedia ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Procesando archivos...
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="h-3.5 w-3.5" />
+                        Seleccionar PDF o Imágenes
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Barra de progreso real para PDF / OCR */}
+                {parsingMedia && mediaProgress && (
+                  <div className="mt-4 w-full max-w-md rounded-xl border border-slate-200 bg-white p-3 text-left shadow-xs">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800">
+                      <span className="truncate">
+                        {mediaProgress.totalFiles > 1
+                          ? `Archivo ${mediaProgress.fileIndex}/${mediaProgress.totalFiles} · ${mediaProgress.fileName}`
+                          : mediaProgress.fileName}
+                      </span>
+                      <span className="shrink-0 font-mono text-sky-700">
+                        {mediaProgress.percent}%
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-600">
+                      {mediaProgress.label}
+                    </p>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full rounded-full bg-sky-600 transition-all duration-200"
+                        style={{ width: `${mediaProgress.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Resumen de archivos procesados */}
+                {!parsingMedia && mediaSummaries.length > 0 && (
+                  <div className="mt-4 flex w-full max-w-2xl flex-wrap justify-center gap-1.5">
+                    {mediaSummaries.map((item, idx) => (
+                      <span
+                        key={`${item.fileName}-${idx}`}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                          item.emptyWarning
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        {item.fileType === 'pdf' ? (
+                          <FileText className="h-3 w-3 text-rose-500" />
+                        ) : (
+                          <FileImage className="h-3 w-3 text-sky-600" />
+                        )}
+                        <span className="max-w-[180px] truncate">{item.fileName}</span>
+                        <span className="text-slate-400">
+                          {item.fileType === 'pdf'
+                            ? `(${item.pagesOrImages} pág.)`
+                            : '(OCR)'}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Acordeón editable con el texto extraído */}
+              {mediaExtractedText && (
+                <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setMediaTextOpen((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-3 bg-slate-50 px-4 py-2.5 text-left transition hover:bg-slate-100/80"
+                  >
+                    <div className="flex items-center gap-2">
+                      <ScanText className="h-4 w-4 shrink-0 text-sky-600" />
+                      <div>
+                        <p className="text-xs font-bold text-slate-900">
+                          Texto extraído (editable para afinar detalles)
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Revisa o corrige algún carácter del PDF/OCR y vuelve a procesar si lo necesitas.
+                        </p>
+                      </div>
+                    </div>
+                    {mediaTextOpen ? (
+                      <ChevronUp className="h-4 w-4 shrink-0 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
+                    )}
+                  </button>
+
+                  {mediaTextOpen && (
+                    <div className="space-y-2.5 border-t border-slate-200 p-3.5">
+                      <textarea
+                        rows={6}
+                        value={mediaExtractedText}
+                        onChange={(e) => setMediaExtractedText(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 bg-white p-3 font-mono text-xs text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-500">
+                          Usa <code className="rounded bg-slate-100 px-1">|</code> para separar columnas o notas.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleReprocesarTextoMedia}
+                          className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Reprocesar texto editado
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
             </div>
           )}
 
@@ -816,7 +1158,7 @@ export function ImportarCatalogoModal({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              disabled={importing}
+              disabled={importing || parsingMedia}
               onClick={onClose}
               className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
@@ -824,7 +1166,7 @@ export function ImportarCatalogoModal({
             </button>
             <button
               type="button"
-              disabled={importing || draftRows.length === 0}
+              disabled={importing || parsingMedia || draftRows.length === 0}
               onClick={() => void handleConfirmImport()}
               className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60"
             >
