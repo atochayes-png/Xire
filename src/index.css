@@ -27,10 +27,40 @@
   filter: brightness(0.95);
 }
 
+.text-brand-primary {
+  color: var(--brand-primary);
+}
+
 .text-brand-accent {
   color: var(--brand-accent);
 }
 
+.bg-brand-primary-soft {
+  background-color: var(--brand-primary-soft);
+}
+
 .bg-brand-accent-soft {
   background-color: var(--brand-accent-soft);
+}
+
+.border-brand-primary {
+  border-color: var(--brand-primary);
+}
+
+.border-brand-accent {
+  border-color: var(--brand-accent);
+}
+
+.badge-brand-primary {
+  background-color: var(--brand-primary);
+  color: var(--brand-primary-fg);
+}
+
+.badge-brand-accent {
+  background-color: var(--brand-accent);
+  color: var(--brand-accent-fg);
+}
+
+.brand-top-strip {
+  background: linear-gradient(90deg, var(--brand-primary) 0%, var(--brand-accent) 100%);
 }

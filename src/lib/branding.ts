@@ -524,3 +524,255 @@ export async function deleteXireMediaFileByUrl(
 
   return { error: null };
 }
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
+}
+
+function rgbToHsl(
+  r: number,
+  g: number,
+  b: number
+): { h: number; s: number; l: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case rn:
+        h = (gn - bn) / d + (gn < bn ? 6 : 0);
+        break;
+      case gn:
+        h = (bn - rn) / d + 2;
+        break;
+      default:
+        h = (rn - gn) / d + 4;
+        break;
+    }
+    h /= 6;
+  }
+
+  return { h, s, l };
+}
+
+function hslToRgb(
+  h: number,
+  s: number,
+  l: number
+): { r: number; g: number; b: number } {
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return { r: v, g: v, b: v };
+  }
+  const hue2rgb = (p: number, q: number, t: number) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return {
+    r: Math.round(hue2rgb(p, q, h + 1 / 3) * 255),
+    g: Math.round(hue2rgb(p, q, h) * 255),
+    b: Math.round(hue2rgb(p, q, h - 1 / 3) * 255),
+  };
+}
+
+async function loadImageForCanvas(
+  imageUrl: string
+): Promise<{ img: HTMLImageElement; revoke: () => void }> {
+  // Intentar primero vía fetch + ObjectURL para evitar bloqueos por caché previa sin CORS
+  try {
+    const response = await fetch(imageUrl, { mode: 'cors' });
+    if (response.ok) {
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('No se pudo decodificar el logotipo.'));
+        el.src = objectUrl;
+      });
+      return { img, revoke: () => URL.revokeObjectURL(objectUrl) };
+    }
+  } catch {
+    // Fallback a carga directa con crossOrigin
+  }
+
+  const sep = imageUrl.includes('?') ? '&' : '?';
+  const corsUrl = `${imageUrl}${sep}xire_palette=${Date.now()}`;
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.crossOrigin = 'anonymous';
+    el.onload = () => resolve(el);
+    el.onerror = () =>
+      reject(
+        new Error(
+          'No se pudo leer el logotipo por restricciones de origen (CORS).'
+        )
+      );
+    el.src = corsUrl;
+  });
+
+  return { img, revoke: () => undefined };
+}
+
+/**
+ * Analiza un logotipo en un `<canvas>` oculto, ignora blancos y fondos claros,
+ * y extrae automáticamente el color primario y de acento más representativos.
+ */
+export async function extractColorsFromLogoImage(
+  imageUrl: string,
+  canvas: HTMLCanvasElement
+): Promise<{ color_primario: string; color_acento: string }> {
+  const { img, revoke } = await loadImageForCanvas(imageUrl);
+
+  try {
+    const maxDim = 96;
+    const natW = img.naturalWidth || img.width || maxDim;
+    const natH = img.naturalHeight || img.height || maxDim;
+    const scale = Math.min(1, maxDim / Math.max(natW, natH));
+    const width = Math.max(1, Math.round(natW * scale));
+    const height = Math.max(1, Math.round(natH * scale));
+
+    canvas.width = width;
+    canvas.height = height;
+
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error('No se pudo inicializar el contexto 2D del canvas.');
+    }
+
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const { data } = ctx.getImageData(0, 0, width, height);
+
+    interface Bucket {
+      count: number;
+      sumR: number;
+      sumG: number;
+      sumB: number;
+    }
+
+    const buckets = new Map<string, Bucket>();
+    let validPixels = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const a = data[i + 3];
+
+      // Ignorar transparencia y fondos blancos / muy claros
+      if (a < 140) continue;
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      if (lum > 0.87 || (r > 232 && g > 232 && b > 232)) continue;
+
+      validPixels += 1;
+      const qr = Math.min(240, Math.round(r / 20) * 20);
+      const qg = Math.min(240, Math.round(g / 20) * 20);
+      const qb = Math.min(240, Math.round(b / 20) * 20);
+      const key = `${qr}-${qg}-${qb}`;
+
+      const prev = buckets.get(key);
+      if (prev) {
+        prev.count += 1;
+        prev.sumR += r;
+        prev.sumG += g;
+        prev.sumB += b;
+      } else {
+        buckets.set(key, { count: 1, sumR: r, sumG: g, sumB: b });
+      }
+    }
+
+    if (validPixels === 0 || buckets.size === 0) {
+      return {
+        color_primario: DEFAULT_BRAND_PRIMARY,
+        color_acento: DEFAULT_BRAND_ACCENT,
+      };
+    }
+
+    const candidates = Array.from(buckets.values())
+      .map((bucket) => {
+        const r = bucket.sumR / bucket.count;
+        const g = bucket.sumG / bucket.count;
+        const b = bucket.sumB / bucket.count;
+        const { h, s, l } = rgbToHsl(r, g, b);
+        const weight = bucket.count / validPixels;
+        return { r, g, b, h, s, l, count: bucket.count, weight };
+      })
+      .filter((c) => c.weight >= 0.005 || buckets.size <= 6);
+
+    // Primario: prioriza presencia dominante y evita grises lavados si hay color real
+    const scoredPrimary = [...candidates].sort((a, b) => {
+      const scoreA =
+        a.weight * (1 + a.s * 1.4) * (a.l < 0.78 ? 1.15 : 0.75);
+      const scoreB =
+        b.weight * (1 + b.s * 1.4) * (b.l < 0.78 ? 1.15 : 0.75);
+      return scoreB - scoreA;
+    });
+
+    const primary = scoredPrimary[0];
+    const primaryHex = normalizeHexColor(
+      rgbToHex(primary.r, primary.g, primary.b),
+      DEFAULT_BRAND_PRIMARY
+    );
+
+    // Acento: color suficientemente distinto y vibrante respecto al primario
+    const scoredAccent = candidates
+      .map((c) => {
+        const dist = Math.sqrt(
+          (c.r - primary.r) ** 2 +
+            (c.g - primary.g) ** 2 +
+            (c.b - primary.b) ** 2
+        );
+        const lumScore = c.l >= 0.22 && c.l <= 0.78 ? 1.25 : 0.75;
+        const satScore = 0.6 + c.s * 2.2;
+        const score = dist >= 62 ? c.weight * satScore * lumScore * (dist / 120) : -1;
+        return { c, score };
+      })
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score);
+
+    let accentHex: string;
+    if (scoredAccent.length > 0) {
+      const acc = scoredAccent[0].c;
+      accentHex = normalizeHexColor(
+        rgbToHex(acc.r, acc.g, acc.b),
+        DEFAULT_BRAND_ACCENT
+      );
+    } else {
+      // Fallback armónico si el logo es monocromático
+      const nextL =
+        primary.l < 0.35 ? 0.52 : primary.l > 0.65 ? 0.38 : primary.l + 0.16;
+      const nextS = Math.max(0.55, primary.s);
+      const nextH = primary.s < 0.15 ? 0.61 : (primary.h + 0.08) % 1;
+      const { r, g, b } = hslToRgb(nextH, nextS, Math.min(0.75, nextL));
+      accentHex = normalizeHexColor(rgbToHex(r, g, b), DEFAULT_BRAND_ACCENT);
+    }
+
+    return {
+      color_primario: primaryHex,
+      color_acento: accentHex,
+    };
+  } finally {
+    revoke();
+  }
+}

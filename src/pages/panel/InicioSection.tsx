@@ -144,7 +144,10 @@ export function InicioSection({
 
       {/* KPIs */}
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <article
+          style={{ borderTop: '3px solid var(--brand-primary)' }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               Ventas del día
@@ -161,7 +164,10 @@ export function InicioSection({
           </p>
         </article>
 
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <article
+          style={{ borderTop: '3px solid var(--brand-primary)' }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               Egresos del día
@@ -176,12 +182,15 @@ export function InicioSection({
           <p className="mt-1 text-xs text-slate-500">Gastos y salidas de hoy</p>
         </article>
 
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <article
+          style={{ borderTop: '3px solid var(--brand-accent)' }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               Balance neto (hoy)
             </span>
-            <span className="rounded-lg bg-sky-50 p-1.5 text-sky-600">
+            <span className="bg-brand-accent-soft text-brand-accent rounded-lg p-1.5">
               <TrendingUp className="h-4 w-4" />
             </span>
           </div>
@@ -195,12 +204,15 @@ export function InicioSection({
           <p className="mt-1 text-xs text-slate-500">Ingresos menos egresos</p>
         </article>
 
-        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <article
+          style={{ borderTop: '3px solid var(--brand-accent)' }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
               Órdenes activas
             </span>
-            <span className="rounded-lg bg-amber-50 p-1.5 text-amber-600">
+            <span className="bg-brand-primary-soft text-brand-primary rounded-lg p-1.5">
               <Clock className="h-4 w-4" />
             </span>
           </div>
@@ -215,10 +227,13 @@ export function InicioSection({
 
       <div className="grid gap-6 lg:grid-cols-5">
         {/* Tarjeta rápida de enlace público */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+        <section
+          style={{ borderTop: '4px solid var(--brand-accent)' }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2"
+        >
           <div className="flex items-start justify-between gap-3">
             <div>
-              <span className="bg-brand-accent-soft text-brand-accent inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold">
+              <span className="badge-brand-accent inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold">
                 Tu tienda pública
               </span>
               <h3 className="mt-2 text-base font-bold text-slate-900">
@@ -230,8 +245,11 @@ export function InicioSection({
             </div>
           </div>
 
-          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
-            <p className="truncate font-mono text-xs font-medium text-slate-700">
+          <div
+            style={{ backgroundColor: 'var(--brand-primary-soft)' }}
+            className="mt-4 rounded-xl border border-slate-200 px-3.5 py-2.5"
+          >
+            <p className="text-brand-primary truncate font-mono text-xs font-semibold">
               {publicPath}
             </p>
           </div>
@@ -279,7 +297,10 @@ export function InicioSection({
         </section>
 
         {/* Órdenes activas recientes */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-3">
+        <section
+          style={{ borderTop: '4px solid var(--brand-primary)' }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-3"
+        >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <ShoppingBag className="text-brand-accent h-4 w-4" />

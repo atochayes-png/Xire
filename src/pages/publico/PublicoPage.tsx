@@ -597,23 +597,24 @@ export function PublicoPage() {
         style={{
           backgroundColor: identidad.color_primario,
           color: primaryFg,
+          borderBottom: `4px solid ${identidad.color_acento}`,
         }}
         className="shadow-sm"
       >
         <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-4">
-              <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-white shadow-md sm:h-20 sm:w-20">
+              <div className="flex h-14 min-w-14 max-w-[220px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-md sm:h-16">
                 {identidad.logo_url && !logoError ? (
                   <img
                     src={identidad.logo_url}
                     alt={empresa.nombre}
                     onError={() => setLogoError(true)}
-                    className="h-full w-full object-cover"
+                    className="max-h-full max-w-full w-auto object-contain"
                   />
                 ) : (
                   <Store
-                    className="h-8 w-8"
+                    className="h-7 w-7"
                     style={{ color: identidad.color_primario }}
                   />
                 )}
@@ -684,7 +685,10 @@ export function PublicoPage() {
       <main className="mx-auto max-w-5xl space-y-5 px-4 py-5 sm:px-6">
         {/* Catálogos Visuales PDF / Imágenes */}
         {identidad.catalogos_visuales.length > 0 && (
-          <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+          <section
+            style={{ borderTop: `3px solid ${identidad.color_acento}` }}
+            className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <div
@@ -951,6 +955,14 @@ export function PublicoPage() {
               return (
                 <article
                   key={item.id}
+                  style={
+                    !agotado && totalItemQty > 0
+                      ? {
+                          borderColor: identidad.color_acento,
+                          boxShadow: `0 0 0 1px ${hexToRgba(identidad.color_acento, 0.25)}`,
+                        }
+                      : undefined
+                  }
                   className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition ${
                     agotado ? 'opacity-70' : 'hover:shadow-md'
                   }`}
@@ -1150,7 +1162,10 @@ export function PublicoPage() {
 
       {/* Barra inferior sticky en móvil / cuando hay productos en carrito */}
       {totalUnidades > 0 && (
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur-xs">
+        <div
+          style={{ borderTop: `3px solid ${identidad.color_acento}` }}
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur-xs"
+        >
           <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
             <div>
               <p className="text-xs font-medium text-slate-500">

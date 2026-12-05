@@ -253,28 +253,32 @@ export function PanelPage() {
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-white">
+      <div className="brand-top-strip h-1.5 w-full shrink-0" />
       {/* Brand + Empresa */}
       <div className="border-b border-slate-200 p-4">
-        <div className="flex items-center gap-3">
-          <img
-            src={brandLogoSrc}
-            alt={empresa?.nombre ?? 'XIRE'}
-            onError={() => setLogoLoadError(true)}
-            className="h-10 w-10 shrink-0 rounded-xl object-cover ring-1 ring-slate-200"
-          />
-          <div className="min-w-0">
-            <span className="bg-brand-accent-soft text-brand-accent inline-block rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
-              XIRE 2.0
-            </span>
-            <h1 className="mt-0.5 truncate text-sm font-bold text-slate-900">
-              {empresa?.nombre ?? 'Mi Negocio'}
-            </h1>
-            {empresa?.giro && (
-              <p className="truncate text-[11px] text-slate-500">
-                {empresa.giro}
-              </p>
-            )}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex h-11 max-w-[160px] items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-2xs">
+            <img
+              src={brandLogoSrc}
+              alt={empresa?.nombre ?? 'XIRE'}
+              onError={() => setLogoLoadError(true)}
+              className="max-h-full max-w-full w-auto object-contain"
+            />
           </div>
+          <span className="badge-brand-accent shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+            XIRE 2.0
+          </span>
+        </div>
+
+        <div className="mt-2.5 min-w-0">
+          <h1 className="truncate text-sm font-bold text-slate-900">
+            {empresa?.nombre ?? 'Mi Negocio'}
+          </h1>
+          {empresa?.giro && (
+            <p className="truncate text-[11px] text-slate-500">
+              {empresa.giro}
+            </p>
+          )}
         </div>
 
         {empresa && (
@@ -282,7 +286,12 @@ export function PanelPage() {
             href={publicHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+            style={{
+              backgroundColor: 'var(--brand-accent-soft)',
+              borderColor: 'var(--brand-accent)',
+              color: 'var(--brand-primary)',
+            }}
+            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition hover:brightness-95"
           >
             <ExternalLink className="text-brand-accent h-3.5 w-3.5" />
             Abrir tienda pública
@@ -300,6 +309,11 @@ export function PanelPage() {
               key={item.id}
               type="button"
               onClick={() => handleNavigate(item.id)}
+              style={
+                isActive
+                  ? { borderLeft: '4px solid var(--brand-accent)' }
+                  : undefined
+              }
               className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
                 isActive
                   ? 'btn-brand-primary shadow-xs'
@@ -310,7 +324,9 @@ export function PanelPage() {
                 className={`h-4 w-4 shrink-0 ${
                   isActive ? '' : 'text-slate-400'
                 }`}
-                style={isActive ? { color: 'var(--brand-accent)' } : undefined}
+                style={
+                  isActive ? { color: 'var(--brand-primary-fg)' } : undefined
+                }
               />
               <span>{item.label}</span>
             </button>
@@ -354,55 +370,60 @@ export function PanelPage() {
       </aside>
 
       {/* Header Móvil */}
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            className="rounded-xl border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
-            aria-label="Abrir menú"
-          >
-            <Menu className="h-4 w-4" />
-          </button>
-          <img
-            src={brandLogoSrc}
-            alt={empresa?.nombre ?? 'XIRE'}
-            onError={() => setLogoLoadError(true)}
-            className="h-8 w-8 shrink-0 rounded-lg object-cover ring-1 ring-slate-200"
-          />
-          <div className="min-w-0">
-            <p className="truncate text-sm font-bold text-slate-900">
-              {empresa?.nombre ?? 'XIRE 2.0'}
-            </p>
-            <p className="text-[10px] font-medium text-slate-500">
-              {ROL_LABELS[perfil.rol]}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadPanelData(true)}
-            disabled={refreshing}
-            className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:opacity-60"
-            aria-label="Actualizar datos"
-          >
-            <RefreshCw
-              className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
-            />
-          </button>
-          {empresa && (
-            <a
-              href={publicHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-brand-primary inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-semibold"
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white lg:hidden">
+        <div className="brand-top-strip h-1 w-full" />
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="rounded-xl border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
+              aria-label="Abrir menú"
             >
-              <ExternalLink className="h-3.5 w-3.5" />
-              Tienda
-            </a>
-          )}
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex h-9 max-w-[120px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1">
+              <img
+                src={brandLogoSrc}
+                alt={empresa?.nombre ?? 'XIRE'}
+                onError={() => setLogoLoadError(true)}
+                className="max-h-full max-w-full w-auto object-contain"
+              />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold text-slate-900">
+                {empresa?.nombre ?? 'XIRE 2.0'}
+              </p>
+              <p className="text-[10px] font-medium text-slate-500">
+                {ROL_LABELS[perfil.rol]}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadPanelData(true)}
+              disabled={refreshing}
+              className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+              aria-label="Actualizar datos"
+            >
+              <RefreshCw
+                className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
+              />
+            </button>
+            {empresa && (
+              <a
+                href={publicHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-brand-primary inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-semibold"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Tienda
+              </a>
+            )}
+          </div>
         </div>
       </header>
 
@@ -430,24 +451,33 @@ export function PanelPage() {
       {/* Contenido Principal */}
       <div className="lg:pl-64">
         {/* Barra superior desktop */}
-        <div className="hidden border-b border-slate-200 bg-white/90 px-6 py-3 backdrop-blur-xs lg:flex lg:items-center lg:justify-between">
-          <p className="text-xs font-medium text-slate-500">
-            Panel Operativo ·{' '}
-            <span className="font-semibold text-slate-800">
-              {PANEL_NAV_ITEMS.find((i) => i.id === activeSection)?.label}
-            </span>
-          </p>
-          <button
-            type="button"
-            onClick={() => void loadPanelData(true)}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
-            />
-            Actualizar datos
-          </button>
+        <div className="hidden border-b border-slate-200 bg-white/95 lg:block">
+          <div className="brand-top-strip h-1.5 w-full" />
+          <div className="flex items-center justify-between px-6 py-2.5">
+            <div className="flex items-center gap-2.5">
+              <span
+                className="h-2.5 w-2.5 rounded-full"
+                style={{ backgroundColor: 'var(--brand-accent)' }}
+              />
+              <p className="text-xs font-medium text-slate-500">
+                Panel Operativo ·{' '}
+                <span className="font-bold text-slate-900">
+                  {PANEL_NAV_ITEMS.find((i) => i.id === activeSection)?.label}
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadPanelData(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              />
+              Actualizar datos
+            </button>
+          </div>
         </div>
 
         <main className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-6 lg:py-6">
@@ -553,8 +583,10 @@ export function PanelPage() {
                 key={item.id}
                 type="button"
                 onClick={() => handleNavigate(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium ${
-                  isActive ? 'text-brand-accent' : 'text-slate-500'
+                className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[11px] font-medium ${
+                  isActive
+                    ? 'border-brand-accent text-brand-accent font-semibold'
+                    : 'border-transparent text-slate-500'
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -565,10 +597,10 @@ export function PanelPage() {
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium ${
+            className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[11px] font-medium ${
               activeSection === 'equipo' || activeSection === 'configuracion'
-                ? 'text-brand-accent'
-                : 'text-slate-500'
+                ? 'border-brand-accent text-brand-accent font-semibold'
+                : 'border-transparent text-slate-500'
             }`}
           >
             <MoreHorizontal className="h-4 w-4" />

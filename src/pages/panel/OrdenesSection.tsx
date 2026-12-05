@@ -663,11 +663,19 @@ export function OrdenesSection({
                     return (
                       <div
                         key={item.id}
+                        style={
+                          !sinStock && qtyInCart > 0
+                            ? {
+                                borderColor: 'var(--brand-accent)',
+                                backgroundColor: 'var(--brand-accent-soft)',
+                              }
+                            : undefined
+                        }
                         className={`flex flex-col justify-between rounded-xl border p-3.5 text-left transition ${
                           sinStock
                             ? 'border-slate-200 bg-slate-50 opacity-60'
                             : qtyInCart > 0
-                              ? 'border-sky-400 bg-sky-50/40 ring-1 ring-sky-400/40'
+                              ? 'shadow-2xs'
                               : 'border-slate-200 bg-white'
                         }`}
                       >
@@ -709,10 +717,19 @@ export function OrdenesSection({
                                 type="button"
                                 disabled={sinStock}
                                 onClick={() => addItemToCart(item, v)}
+                                style={
+                                  vQty > 0
+                                    ? {
+                                        borderColor: 'var(--brand-accent)',
+                                        backgroundColor: 'var(--brand-accent-soft)',
+                                        color: 'var(--brand-primary)',
+                                      }
+                                    : undefined
+                                }
                                 className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed ${
                                   vQty > 0
-                                    ? 'border-sky-500 bg-sky-100 text-sky-900'
-                                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-300 hover:bg-sky-50'
+                                    ? 'shadow-2xs'
+                                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                                 }`}
                               >
                                 <span>{v.etiqueta}</span>
@@ -720,7 +737,7 @@ export function OrdenesSection({
                                   {formatearMonedaMXN(v.precio)}
                                 </span>
                                 {vQty > 0 && (
-                                  <span className="rounded bg-sky-600 px-1 text-[10px] font-bold text-white">
+                                  <span className="badge-brand-accent rounded px-1 text-[10px] font-bold">
                                     {vQty}
                                   </span>
                                 )}

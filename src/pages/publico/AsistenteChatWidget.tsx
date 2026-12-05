@@ -207,8 +207,9 @@ export function AsistenteChatWidget({
           style={{
             backgroundColor: 'var(--brand-primary)',
             color: 'var(--brand-primary-fg)',
+            borderColor: 'var(--brand-accent)',
           }}
-          className={`fixed ${launcherBottomClass} right-4 z-40 inline-flex items-center gap-2.5 rounded-full border border-white/15 py-2.5 pr-4 pl-3 text-xs font-bold shadow-lg transition hover:scale-[1.02] hover:brightness-110 active:scale-95 sm:right-6 sm:text-sm`}
+          className={`fixed ${launcherBottomClass} right-4 z-40 inline-flex items-center gap-2.5 rounded-full border-2 py-2.5 pr-4 pl-3 text-xs font-bold shadow-lg transition hover:scale-[1.02] hover:brightness-110 active:scale-95 sm:right-6 sm:text-sm`}
           aria-label={`Pregúntale a ${nombreAsistente}`}
         >
           <span

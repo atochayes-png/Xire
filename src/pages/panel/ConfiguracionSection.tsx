@@ -18,11 +18,13 @@ import {
   Trash2,
   Truck,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import {
   DEFAULT_ASISTENTE_NOMBRE,
   DEFAULT_BRAND_ACCENT,
   DEFAULT_BRAND_PRIMARY,
+  extractColorsFromLogoImage,
   getContrastTextColor,
   hexToRgba,
   mergeIdentidadVisual,
@@ -86,6 +88,7 @@ export function ConfiguracionSection({
 }: ConfiguracionSectionProps) {
   const esDueno = perfil.rol === 'dueno';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const paletteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const syncedEmpresaIdRef = useRef<string | null>(null);
 
   // Identidad visual y contacto
@@ -96,6 +99,7 @@ export function ConfiguracionSection({
   const [ubicacion, setUbicacion] = useState('');
   const [mensajeBienvenida, setMensajeBienvenida] = useState('');
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [detectingColors, setDetectingColors] = useState(false);
 
   // Datos de cobro
   const [banco, setBanco] = useState('');
@@ -200,6 +204,34 @@ export function ConfiguracionSection({
   function handleRemoveLogo() {
     if (!esDueno) return;
     setLogoUrl('');
+  }
+
+  async function handleDetectLogoColors() {
+    if (!esDueno || !logoUrl || !paletteCanvasRef.current) return;
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setDetectingColors(true);
+
+    try {
+      const detected = await extractColorsFromLogoImage(
+        logoUrl,
+        paletteCanvasRef.current
+      );
+      setColorPrimario(detected.color_primario);
+      setColorAcento(detected.color_acento);
+      setSuccessMsg(
+        `Paleta detectada (${detected.color_primario.toUpperCase()} / ${detected.color_acento.toUpperCase()}). Revisa la vista previa y presiona "Guardar cambios" para aplicarla.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No se pudieron detectar los colores del logotipo.'
+      );
+    } finally {
+      setDetectingColors(false);
+    }
   }
 
   async function handleSaveConfig(event: FormEvent<HTMLFormElement>) {
@@ -372,12 +404,12 @@ export function ConfiguracionSection({
                 </p>
 
                 <div className="mt-3 flex flex-wrap items-center gap-4">
-                  <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+                  <div className="flex h-16 min-w-16 max-w-[220px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-xs">
                     {logoUrl ? (
                       <img
                         src={logoUrl}
                         alt={`Logo de ${empresa.nombre}`}
-                        className="h-full w-full object-cover"
+                        className="max-h-full max-w-full w-auto object-contain"
                       />
                     ) : (
                       <ImageIcon className="h-7 w-7 text-slate-300" />
@@ -474,6 +506,50 @@ export function ConfiguracionSection({
                     />
                   </div>
                 </div>
+              </div>
+
+              {/* Extractor automático desde logotipo */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                <canvas
+                  ref={paletteCanvasRef}
+                  className="hidden"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-800">
+                    ¿Quieres usar los colores exactos de tu marca?
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Analiza tu logotipo en 1 clic ignorando fondos blancos.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={!esDueno || !logoUrl || detectingColors || uploadingLogo}
+                  onClick={() => void handleDetectLogoColors()}
+                  style={
+                    logoUrl
+                      ? {
+                          backgroundColor: hexToRgba(previewAccent, 0.12),
+                          borderColor: hexToRgba(previewAccent, 0.35),
+                          color: previewPrimary,
+                        }
+                      : undefined
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {detectingColors ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Analizando...
+                    </>
+                  ) : (
+                    <>
+                      <Wand2 className="h-3.5 w-3.5" />
+                      Detectar colores de mi logotipo
+                    </>
+                  )}
+                </button>
               </div>
 
               {/* Paletas sugeridas */}
@@ -589,12 +665,12 @@ export function ConfiguracionSection({
                     }}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/95 shadow-xs">
+                      <div className="flex h-12 min-w-12 max-w-[160px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-xs">
                         {logoUrl ? (
                           <img
                             src={logoUrl}
                             alt="Preview logo"
-                            className="h-full w-full object-cover"
+                            className="max-h-full max-w-full w-auto object-contain"
                           />
                         ) : (
                           <Store
