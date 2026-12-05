@@ -499,6 +499,7 @@ export function PanelPage() {
           {activeSection === 'catalogo' && (
             <CatalogoSection
               empresaId={empresaId}
+              empresa={empresa}
               perfil={perfil}
               catalogo={catalogo}
               onRefreshData={() => loadPanelData(true)}

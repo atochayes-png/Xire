@@ -21,6 +21,7 @@ import {
   DEFAULT_BRAND_PRIMARY,
   getContrastTextColor,
   hexToRgba,
+  mergeIdentidadVisual,
   normalizeHexColor,
   PALETAS_MARCA_SUGERIDAS,
   parseDatosCobro,
@@ -123,14 +124,12 @@ export function ConfiguracionSection({
       return;
     }
 
-    const existingIdentidad = leerJsonObjeto(empresa.identidad_visual);
     const { error: updateError } = await supabase
       .from('empresas')
       .update({
-        identidad_visual: {
-          ...existingIdentidad,
+        identidad_visual: mergeIdentidadVisual(empresa.identidad_visual, {
           logo_url: publicUrl,
-        },
+        }),
       })
       .eq('id', empresa.id);
 
@@ -189,19 +188,20 @@ export function ConfiguracionSection({
     const cleanPrimary = normalizeHexColor(colorPrimario, DEFAULT_BRAND_PRIMARY);
     const cleanAccent = normalizeHexColor(colorAcento, DEFAULT_BRAND_ACCENT);
 
-    const existingIdentidad = leerJsonObjeto(empresa.identidad_visual);
     const existingCobro = leerJsonObjeto(empresa.datos_cobro);
     const existingFiscales = leerJsonObjeto(empresa.datos_fiscales);
 
-    const nextIdentidadVisual: Json = {
-      ...existingIdentidad,
-      logo_url: logoUrl.trim(),
-      color_primario: cleanPrimary,
-      color_acento: cleanAccent,
-      whatsapp: cleanWhatsapp,
-      ubicacion: ubicacion.trim(),
-      mensaje_bienvenida: mensajeBienvenida.trim(),
-    };
+    const nextIdentidadVisual: Json = mergeIdentidadVisual(
+      empresa.identidad_visual,
+      {
+        logo_url: logoUrl.trim(),
+        color_primario: cleanPrimary,
+        color_acento: cleanAccent,
+        whatsapp: cleanWhatsapp,
+        ubicacion: ubicacion.trim(),
+        mensaje_bienvenida: mensajeBienvenida.trim(),
+      }
+    );
 
     const nextDatosCobro: Json = {
       ...existingCobro,

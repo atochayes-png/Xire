@@ -2,10 +2,15 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import {
   AlertCircle,
   Banknote,
+  BookOpen,
   Check,
   CheckCircle2,
   Copy,
+  Download,
   ExternalLink,
+  Eye,
+  FileImage,
+  FileText,
   Landmark,
   Loader2,
   MapPin,
@@ -37,6 +42,7 @@ import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import type {
   CatalogoItem,
+  CatalogoVisualTipo,
   Empresa,
   Json,
   OrdenItemDetalle,
@@ -91,6 +97,36 @@ function buildLocationHref(ubicacion: string): string {
     return trimmed;
   }
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`;
+}
+
+function buildCatalogoDownloadUrl(
+  url: string,
+  titulo: string,
+  tipo: CatalogoVisualTipo
+): string {
+  const ext =
+    tipo === 'pdf'
+      ? 'pdf'
+      : url.split('.').pop()?.split(/[?#]/)[0] || 'jpg';
+  const safeBase =
+    titulo
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'catalogo';
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}download=${encodeURIComponent(`${safeBase}.${ext}`)}`;
+}
+
+function buildCatalogoWhatsAppUrl(
+  empresaNombre: string,
+  catalogoTitulo: string,
+  whatsapp: string
+): string {
+  const msg = `¡Hola *${empresaNombre}*! Estuve viendo su catálogo *"${catalogoTitulo}"* y me gustaría pedir o cotizar algunos productos.`;
+  const base = whatsapp ? `https://wa.me/52${whatsapp}` : 'https://wa.me/';
+  return `${base}?text=${encodeURIComponent(msg)}`;
 }
 
 function buildWhatsAppTicketMessage(
@@ -646,9 +682,164 @@ export function PublicoPage() {
         </div>
       </header>
 
-      {/* Buscador y filtro por categoría */}
+      {/* Contenido principal */}
       <main className="mx-auto max-w-5xl space-y-5 px-4 py-5 sm:px-6">
-        <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs sm:p-4">
+        {/* Catálogos Visuales PDF / Imágenes */}
+        {identidad.catalogos_visuales.length > 0 && (
+          <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+                  style={{
+                    backgroundColor: hexToRgba(identidad.color_acento, 0.12),
+                    color: identidad.color_acento,
+                  }}
+                >
+                  <BookOpen className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Catálogos, Menús y Listas de Precios
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Ábrelos o descárgalos en tu celular y cotiza directo por WhatsApp.
+                  </p>
+                </div>
+              </div>
+
+              <span
+                className="rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                style={{
+                  backgroundColor: hexToRgba(identidad.color_primario, 0.08),
+                  color: identidad.color_primario,
+                }}
+              >
+                {identidad.catalogos_visuales.length}{' '}
+                {identidad.catalogos_visuales.length === 1
+                  ? 'documento'
+                  : 'documentos'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {identidad.catalogos_visuales.map((doc) => {
+                const downloadHref = buildCatalogoDownloadUrl(
+                  doc.url,
+                  doc.titulo,
+                  doc.tipo
+                );
+                const whatsappHref = buildCatalogoWhatsAppUrl(
+                  empresa.nombre,
+                  doc.titulo,
+                  identidad.whatsapp
+                );
+                return (
+                  <article
+                    key={doc.id}
+                    className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/50 transition hover:shadow-md"
+                  >
+                    <a
+                      href={doc.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="relative block aspect-[16/10] w-full overflow-hidden bg-slate-100"
+                    >
+                      {doc.tipo === 'imagen' ? (
+                        <img
+                          src={doc.url}
+                          alt={doc.titulo}
+                          loading="lazy"
+                          className="h-full w-full object-cover transition duration-300 hover:scale-105"
+                        />
+                      ) : (
+                        <div
+                          className="flex h-full w-full flex-col items-center justify-center gap-2"
+                          style={{
+                            backgroundColor: hexToRgba(
+                              identidad.color_primario,
+                              0.07
+                            ),
+                          }}
+                        >
+                          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white shadow-xs">
+                            <FileText className="h-6 w-6 text-rose-600" />
+                          </div>
+                          <span className="text-[11px] font-semibold text-slate-600">
+                            Toca para abrir PDF
+                          </span>
+                        </div>
+                      )}
+
+                      <span
+                        className={`absolute top-2.5 left-2.5 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold shadow-xs backdrop-blur-xs ${
+                          doc.tipo === 'pdf'
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-white/95 text-slate-700'
+                        }`}
+                      >
+                        {doc.tipo === 'pdf' ? (
+                          <FileText className="h-3 w-3" />
+                        ) : (
+                          <FileImage className="h-3 w-3" />
+                        )}
+                        {doc.tipo === 'pdf' ? 'PDF' : 'Imagen'}
+                      </span>
+                    </a>
+
+                    <div className="flex flex-1 flex-col justify-between gap-3 bg-white p-3.5">
+                      <h3 className="line-clamp-2 text-sm font-bold text-slate-900">
+                        {doc.titulo}
+                      </h3>
+
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <a
+                            href={doc.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                              backgroundColor: identidad.color_primario,
+                              color: primaryFg,
+                            }}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition hover:brightness-110"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            Ver
+                          </a>
+                          <a
+                            href={downloadHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download
+                            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Descargar
+                          </a>
+                        </div>
+
+                        <a
+                          href={whatsappHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-emerald-700"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                          Pedir o cotizar por WhatsApp
+                        </a>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Buscador y filtro por categoría */}
+        {(catalogo.length > 0 || identidad.catalogos_visuales.length === 0) && (
+          <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs sm:p-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -702,19 +893,22 @@ export function PublicoPage() {
               })}
             </div>
           )}
-        </section>
+          </section>
+        )}
 
         {/* Grid de productos */}
         {catalogo.length === 0 ? (
-          <div className="rounded-2xl border border-slate-200 bg-white py-16 text-center shadow-xs">
-            <Package className="mx-auto h-10 w-10 text-slate-300" />
-            <p className="mt-3 text-sm font-semibold text-slate-700">
-              Aún no hay productos publicados
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Vuelve pronto o contáctanos directamente por WhatsApp.
-            </p>
-          </div>
+          identidad.catalogos_visuales.length > 0 ? null : (
+            <div className="rounded-2xl border border-slate-200 bg-white py-16 text-center shadow-xs">
+              <Package className="mx-auto h-10 w-10 text-slate-300" />
+              <p className="mt-3 text-sm font-semibold text-slate-700">
+                Aún no hay productos publicados
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                Vuelve pronto o contáctanos directamente por WhatsApp.
+              </p>
+            </div>
+          )
         ) : catalogoFiltrado.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white py-14 text-center shadow-xs">
             <Search className="mx-auto h-8 w-8 text-slate-300" />

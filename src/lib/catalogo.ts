@@ -120,162 +120,12 @@ export function getPrecioYVariantesItem(
   };
 }
 
-function limpiarMarkdownBasico(text: string): string {
-  return text
-    .replace(/^\*+([^*]+)\*+$/, '$1')
-    .replace(/^_+([^_]+)_+$/, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function parseNumeroPrecio(raw: string): number | null {
   const cleaned = raw.replace(/\$/g, '').replace(/,/g, '').trim();
   if (!cleaned) return null;
   const num = Number(cleaned);
   if (!Number.isFinite(num) || num < 0) return null;
   return Math.round(num * 100) / 100;
-}
-
-/**
- * Analizador inteligente 100% en cliente para listas pegadas de WhatsApp, Word o PDF.
- */
-export function parsearTextoCatalogo(
-  texto: string,
-  defaultCategoria = 'General',
-  defaultPrecio = 0
-): CatalogoImportDraftRow[] {
-  const catFallback = defaultCategoria.trim() || 'General';
-  const precioFallback =
-    Number.isFinite(defaultPrecio) && defaultPrecio >= 0
-      ? Math.round(defaultPrecio * 100) / 100
-      : 0;
-
-  const lines = texto.replace(/\r\n?/g, '\n').split('\n');
-  const rows: CatalogoImportDraftRow[] = [];
-
-  for (const rawLine of lines) {
-    let line = rawLine.replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').trim();
-    if (!line) continue;
-
-    // Ignorar separadores decorativos o encabezados Markdown
-    if (/^[-=_*~.#•\s]+$/.test(line)) continue;
-    if (/^#{1,6}\s+/.test(line)) continue;
-    if (/^(?:===|---|\*\*\*).*(?:===|---|\*\*\*)$/.test(line)) continue;
-
-    // Quitar viñetas o numeraciones iniciales (ej. "1. ", "2) ", "- ", "• ", "✅ ")
-    line = line
-      .replace(/^(?:\d{1,3}[.)]|[-*•▪▸►✅✔🔹🔸📌🔥⭐]+)\s+/u, '')
-      .trim();
-
-    if (!line) continue;
-
-    // Ignorar numeraciones solas (ej. "12", "1.")
-    if (/^\d+(?:[.,]\d+)?\.?$/.test(line)) continue;
-
-    // Ignorar encabezados comunes sin producto (ej. "MENÚ:", "PIZZAS:", "Nombre | Precio")
-    if (/^(?:men[uú]|cat[aá]logo|lista\s+de\s+precios|precios)\s*:?$/i.test(line)) {
-      continue;
-    }
-    if (
-      /^(?:nombre|producto|servicio|art[ií]culo)\s*[\t|,;-]\s*(?:precio|categor[ií]a|descripci[oó]n)/i.test(
-        line
-      )
-    ) {
-      continue;
-    }
-    if (line.endsWith(':') && !line.includes('$') && !/\d/.test(line)) {
-      continue;
-    }
-
-    let precioDetectado: number | null = null;
-    let working = line;
-
-    // 1) Precio explícito con "$" al final (ej. "Pizza Pepperoni Grande $189", "Corte - $150.00")
-    const dollarEndMatch = working.match(
-      /(?:\s*[-|–—:]\s*|\s+)\$\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:mxn|pesos|mn|c\/u)?\s*$/i
-    );
-    if (dollarEndMatch && dollarEndMatch.index !== undefined) {
-      const parsed = parseNumeroPrecio(dollarEndMatch[1]);
-      if (parsed !== null) {
-        precioDetectado = parsed;
-        working = working.slice(0, dollarEndMatch.index).trim();
-      }
-    }
-
-    // 2) Precio con "$" en cualquier parte si no estaba al final
-    if (precioDetectado === null) {
-      const dollarInlineMatch = working.match(
-        /(?:^|\s)\$\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?:\s*(?:mxn|pesos|mn|c\/u))?(?=\s|$|[|\-–—])/i
-      );
-      if (dollarInlineMatch && dollarInlineMatch.index !== undefined) {
-        const parsed = parseNumeroPrecio(dollarInlineMatch[1]);
-        if (parsed !== null) {
-          precioDetectado = parsed;
-          const before = working.slice(0, dollarInlineMatch.index).trim();
-          const after = working
-            .slice(dollarInlineMatch.index + dollarInlineMatch[0].length)
-            .trim();
-          working = [before, after].filter(Boolean).join(' ').trim();
-        }
-      }
-    }
-
-    // 3) Número suelto al final de la línea (ej. "Pizza Pepperoni Grande 189" o "Corte - 150")
-    if (precioDetectado === null) {
-      const trailingNumMatch = working.match(
-        /(?:\s*[-|–—:]\s*|\s+)(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:mxn|pesos|mn|c\/u)?\s*$/i
-      );
-      if (trailingNumMatch && trailingNumMatch.index !== undefined) {
-        const beforeToken = working.slice(0, trailingNumMatch.index).trim();
-        // Evitar falsos positivos como "No. 5", "N° 5", "Channel 5" si hay "No." antes
-        const isNumeroOrden = /(?:no\.?|n[°º]|#)\s*$/i.test(beforeToken);
-        if (!isNumeroOrden && beforeToken.length > 0) {
-          const parsed = parseNumeroPrecio(trailingNumMatch[1]);
-          if (parsed !== null) {
-            precioDetectado = parsed;
-            working = beforeToken;
-          }
-        }
-      }
-    }
-
-    // Limpiar separadores residuales al final
-    working = working.replace(/[\s|\-–—:]+$/g, '').trim();
-    if (!working) continue;
-
-    // Separar descripción/notas tras "|", " - ", " — ", " – " o ":"
-    let nombre = working;
-    let descripcion = '';
-
-    const sepMatch = working.match(/\s*\|\s*|\s+[-–—]\s+|\s*:\s+/);
-    if (sepMatch && sepMatch.index !== undefined) {
-      const left = working.slice(0, sepMatch.index).trim();
-      const right = working.slice(sepMatch.index + sepMatch[0].length).trim();
-      if (left) {
-        nombre = left;
-        descripcion = right.replace(/\s*\|\s*/g, ' · ').trim();
-      }
-    }
-
-    nombre = limpiarMarkdownBasico(nombre);
-    descripcion = limpiarMarkdownBasico(descripcion);
-
-    if (!nombre) continue;
-
-    rows.push({
-      uid: crearUid('txt'),
-      nombre,
-      categoria: catFallback,
-      precio: precioDetectado !== null ? precioDetectado : precioFallback,
-      descripcion,
-      costo_insumo: 0,
-      stock_actual: 0,
-      controlar_stock: false,
-      variantes: [],
-    });
-  }
-
-  return rows;
 }
 
 function normalizarHeaderColumna(key: string): string {
@@ -287,16 +137,13 @@ function normalizarHeaderColumna(key: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
-function leerCampoFlexible(
+function leerColumnaExacta(
   row: Record<string, unknown>,
-  aliases: string[]
+  columna: string
 ): unknown {
-  const entries = Object.entries(row);
-  for (const alias of aliases) {
-    for (const [rawKey, value] of entries) {
-      if (normalizarHeaderColumna(rawKey) === alias) {
-        return value;
-      }
+  for (const [rawKey, value] of Object.entries(row)) {
+    if (normalizarHeaderColumna(rawKey) === columna) {
+      return value;
     }
   }
   return undefined;
@@ -315,8 +162,25 @@ function parseNumeroCelda(value: unknown, fallback = 0): number {
   return fallback;
 }
 
+export const PLANTILLA_CATALOGO_COLUMNAS = [
+  'nombre',
+  'categoria',
+  'precio',
+  'costo_insumo',
+  'stock_actual',
+  'descripcion',
+] as const;
+
+const PLANTILLA_EJEMPLOS: [string, string, number, number, number | string, string][] = [
+  ['Aceite Vegetal 1L', 'Abarrotes', 42.5, 31, 24, 'Botella de 1 litro'],
+  ['Cloro Concentrado 2L', 'Limpieza', 35, 19.5, 40, 'Desinfectante multiusos'],
+  ['Bujía Iridium NGK', 'Refaccionaria', 185, 110, 12, 'Compatible con motor 4 cilindros'],
+];
+
 /**
- * Lee archivos `.xlsx`, `.xls` o `.csv` 100% en cliente usando SheetJS (`xlsx`).
+ * Lee archivos `.xlsx`, `.xls` o `.csv` 100% en cliente usando SheetJS (`xlsx`),
+ * mapeando únicamente las columnas oficiales de XIRE:
+ * `nombre`, `categoria`, `precio`, `costo_insumo`, `stock_actual`, `descripcion`.
  */
 export async function parsearArchivoCatalogo(
   file: File,
@@ -345,61 +209,18 @@ export async function parsearArchivoCatalogo(
   let skipped = 0;
 
   for (const rawRow of rawRows) {
-    const nombreRaw = leerCampoFlexible(rawRow, [
-      'nombre',
-      'producto',
-      'servicio',
-      'item',
-      'articulo',
-      'titulo',
-      'name',
-      'product',
-    ]);
+    const nombreRaw = leerColumnaExacta(rawRow, 'nombre');
     const nombre = String(nombreRaw ?? '').trim();
     if (!nombre) {
       skipped += 1;
       continue;
     }
 
-    const precioRaw = leerCampoFlexible(rawRow, [
-      'precio',
-      'precio_venta',
-      'precio_unitario',
-      'pvp',
-      'valor',
-      'price',
-    ]);
-    const categoriaRaw = leerCampoFlexible(rawRow, [
-      'categoria',
-      'grupo',
-      'linea',
-      'departamento',
-      'category',
-    ]);
-    const descripcionRaw = leerCampoFlexible(rawRow, [
-      'descripcion',
-      'notas',
-      'detalle',
-      'detalles',
-      'description',
-      'notes',
-    ]);
-    const costoRaw = leerCampoFlexible(rawRow, [
-      'costo_insumo',
-      'costo',
-      'costo_unitario',
-      'cost',
-      'inversion',
-    ]);
-    const stockRaw = leerCampoFlexible(rawRow, [
-      'stock_actual',
-      'stock',
-      'existencia',
-      'existencias',
-      'inventario',
-      'cantidad',
-      'qty',
-    ]);
+    const categoriaRaw = leerColumnaExacta(rawRow, 'categoria');
+    const precioRaw = leerColumnaExacta(rawRow, 'precio');
+    const costoRaw = leerColumnaExacta(rawRow, 'costo_insumo');
+    const stockRaw = leerColumnaExacta(rawRow, 'stock_actual');
+    const descripcionRaw = leerColumnaExacta(rawRow, 'descripcion');
 
     const precioHasValue =
       precioRaw !== undefined && String(precioRaw).trim() !== '';
@@ -423,7 +244,7 @@ export async function parsearArchivoCatalogo(
       descripcion,
       costo_insumo: costoInsumo,
       stock_actual: stockActual,
-      controlar_stock: stockHasValue && stockActual >= 0 && String(stockRaw).trim() !== '',
+      controlar_stock: stockHasValue,
       variantes: [],
     });
   }
@@ -431,20 +252,28 @@ export async function parsearArchivoCatalogo(
   return { rows, skipped };
 }
 
+export function descargarPlantillaCatalogoXLSX(): void {
+  const aoa: (string | number)[][] = [
+    [...PLANTILLA_CATALOGO_COLUMNAS],
+    ...PLANTILLA_EJEMPLOS,
+  ];
+  const worksheet = XLSX.utils.aoa_to_sheet(aoa);
+  worksheet['!cols'] = [
+    { wch: 26 },
+    { wch: 16 },
+    { wch: 12 },
+    { wch: 14 },
+    { wch: 14 },
+    { wch: 36 },
+  ];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Catalogo_XIRE');
+  XLSX.writeFile(workbook, 'plantilla_oficial_xire.xlsx');
+}
+
 export function descargarPlantillaCatalogoCSV(): void {
-  const headers = [
-    'nombre',
-    'categoria',
-    'precio',
-    'descripcion',
-    'costo_insumo',
-    'stock_actual',
-  ];
-  const sampleRows = [
-    ['Pizza Pepperoni Grande', 'Pizzas', '189', 'Queso mozzarella y pepperoni artesanal', '72', ''],
-    ['212 VIP', 'Dama', '119', 'Notas florales y vainilla · Inspiración', '45', '15'],
-    ['Corte de dama', 'Servicios', '150', 'Incluye lavado y secado', '20', ''],
-  ];
+  const headers = [...PLANTILLA_CATALOGO_COLUMNAS];
+  const sampleRows = PLANTILLA_EJEMPLOS.map((row) => row.map((cell) => String(cell)));
 
   const escapeCsv = (cell: string) => {
     if (/[",\n]/.test(cell)) {
@@ -463,7 +292,7 @@ export function descargarPlantillaCatalogoCSV(): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'plantilla_catalogo_xire.csv';
+  link.download = 'plantilla_oficial_xire.csv';
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

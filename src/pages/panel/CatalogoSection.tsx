@@ -1,9 +1,23 @@
-import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Edit3,
+  ExternalLink,
+  FileImage,
   FileSpreadsheet,
+  FileText,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -11,11 +25,19 @@ import {
   Plus,
   Power,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { uploadXireMediaImage } from '@/lib/branding';
+import {
+  deleteXireMediaFileByUrl,
+  mergeIdentidadVisual,
+  parseIdentidadVisual,
+  resolveCatalogoVisualFile,
+  uploadXireMediaCatalogoVisual,
+  uploadXireMediaImage,
+} from '@/lib/branding';
 import {
   buildAtributosExtraConVariantes,
   getPrecioYVariantesItem,
@@ -23,27 +45,53 @@ import {
 } from '@/lib/catalogo';
 import { formatearMonedaMXN } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
-import type { CatalogoItem, PerfilUsuario, ProductoVariante } from '@/types/database';
+import type {
+  CatalogoItem,
+  CatalogoVisualItem,
+  Empresa,
+  Json,
+  PerfilUsuario,
+  ProductoVariante,
+} from '@/types/database';
 import { ImportarCatalogoModal } from './ImportarCatalogoModal';
 
 interface CatalogoSectionProps {
   empresaId: string;
+  empresa: Empresa | null;
   perfil: PerfilUsuario;
   catalogo: CatalogoItem[];
   onRefreshData: () => Promise<void>;
 }
 
+type DeleteConfirmState =
+  | { mode: 'single'; item: CatalogoItem }
+  | { mode: 'selected'; ids: string[] }
+  | { mode: 'all'; total: number }
+  | null;
+
 const CATEGORIAS_SUGERIDAS = [
   'Alimentos',
   'Bebidas',
+  'Abarrotes',
+  'Limpieza',
+  'Refaccionaria',
   'Productos',
   'Servicios',
   'Paquetes',
   'General',
 ];
 
+const TITULOS_VISUALES_SUGERIDOS = [
+  'Catálogo Dama',
+  'Catálogo Caballero',
+  'Tabla de Precios',
+  'Menú Pizzas',
+  'Promociones',
+];
+
 export function CatalogoSection({
   empresaId,
+  empresa,
   perfil,
   catalogo,
   onRefreshData,
@@ -52,13 +100,40 @@ export function CatalogoSection({
     perfil.rol === 'dueno' ||
     perfil.rol === 'admin' ||
     perfil.rol === 'operativo';
+  const canDelete = perfil.rol === 'dueno' || perfil.rol === 'admin';
+  const esDueno = perfil.rol === 'dueno';
 
+  // Filtros y estado general
   const [searchTerm, setSearchTerm] = useState('');
-  const [estadoFiltro, setEstadoFiltro] = useState<'todos' | 'activos' | 'inactivos'>('todos');
+  const [estadoFiltro, setEstadoFiltro] = useState<
+    'todos' | 'activos' | 'inactivos'
+  >('todos');
   const [categoriaFiltro, setCategoriaFiltro] = useState('Todas');
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  // Selección múltiple y eliminación segura de productos
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deleteConfirm, setDeleteConfirm] =
+    useState<DeleteConfirmState>(null);
+  const [deletingItems, setDeletingItems] = useState(false);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
+
+  // Catálogos Visuales (PDF / Imágenes)
+  const [visualesOpen, setVisualesOpen] = useState(true);
+  const [visualTitle, setVisualTitle] = useState('');
+  const [visualFile, setVisualFile] = useState<File | null>(null);
+  const [uploadingVisual, setUploadingVisual] = useState(false);
+  const [savingVisualOrder, setSavingVisualOrder] = useState(false);
+  const [visualError, setVisualError] = useState<string | null>(null);
+  const [visualSuccess, setVisualSuccess] = useState<string | null>(null);
+  const [visualDeleteTarget, setVisualDeleteTarget] =
+    useState<CatalogoVisualItem | null>(null);
+  const [deletingVisual, setDeletingVisual] = useState(false);
+  const visualInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Modal Crear / Editar producto
   const [modalOpen, setModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<CatalogoItem | null>(null);
@@ -79,6 +154,11 @@ export function CatalogoSection({
   const [variantesForm, setVariantesForm] = useState<
     { uid: string; etiqueta: string; precio: string }[]
   >([]);
+
+  const catalogosVisuales = useMemo(
+    () => parseIdentidadVisual(empresa?.identidad_visual).catalogos_visuales,
+    [empresa?.identidad_visual]
+  );
 
   const categorias = useMemo(() => {
     const set = new Set<string>();
@@ -107,6 +187,23 @@ export function CatalogoSection({
       );
     });
   }, [catalogo, categoriaFiltro, estadoFiltro, searchTerm]);
+
+  const validSelectedIds = useMemo(() => {
+    const validSet = new Set(catalogo.map((item) => item.id));
+    return selectedIds.filter((id) => validSet.has(id));
+  }, [catalogo, selectedIds]);
+
+  const selectedSet = useMemo(
+    () => new Set(validSelectedIds),
+    [validSelectedIds]
+  );
+
+  const allFilteredSelected = useMemo(
+    () =>
+      itemsFiltrados.length > 0 &&
+      itemsFiltrados.every((item) => selectedSet.has(item.id)),
+    [itemsFiltrados, selectedSet]
+  );
 
   function openCreateModal() {
     setEditingItem(null);
@@ -283,6 +380,7 @@ export function CatalogoSection({
     if (!canEdit) return;
     setTogglingId(item.id);
     setErrorMsg(null);
+    setSuccessMsg(null);
 
     const { error } = await supabase
       .from('catalogo_items')
@@ -299,18 +397,304 @@ export function CatalogoSection({
     setTogglingId(null);
   }
 
+  function handleToggleSelectRow(itemId: string) {
+    setSelectedIds((prev) =>
+      prev.includes(itemId)
+        ? prev.filter((id) => id !== itemId)
+        : [...prev, itemId]
+    );
+  }
+
+  function handleToggleSelectAllFiltered() {
+    const filteredIds = itemsFiltrados.map((item) => item.id);
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredIds);
+      setSelectedIds((prev) => prev.filter((id) => !filteredSet.has(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  }
+
+  function openDeleteConfirm(target: DeleteConfirmState) {
+    setDeleteModalError(null);
+    setDeleteConfirm(target);
+  }
+
+  async function handleConfirmDeleteItems() {
+    if (!canDelete || !deleteConfirm || deletingItems) return;
+
+    setDeletingItems(true);
+    setDeleteModalError(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    let deletedCount = 0;
+
+    if (deleteConfirm.mode === 'single') {
+      const { data, error } = await supabase
+        .from('catalogo_items')
+        .delete()
+        .eq('id', deleteConfirm.item.id)
+        .eq('empresa_id', empresaId)
+        .select('id');
+
+      if (error) {
+        setDeleteModalError(`No se pudo eliminar: ${error.message}`);
+        setDeletingItems(false);
+        return;
+      }
+      deletedCount = data?.length ?? 0;
+    } else if (deleteConfirm.mode === 'selected') {
+      const idsToDelete = deleteConfirm.ids;
+      const chunkSize = 100;
+      for (let i = 0; i < idsToDelete.length; i += chunkSize) {
+        const chunk = idsToDelete.slice(i, i + chunkSize);
+        const { data, error } = await supabase
+          .from('catalogo_items')
+          .delete()
+          .in('id', chunk)
+          .eq('empresa_id', empresaId)
+          .select('id');
+
+        if (error) {
+          setDeleteModalError(
+            `Error al eliminar productos seleccionados: ${error.message}`
+          );
+          setDeletingItems(false);
+          return;
+        }
+        deletedCount += data?.length ?? 0;
+      }
+    } else {
+      const { data, error } = await supabase
+        .from('catalogo_items')
+        .delete()
+        .eq('empresa_id', empresaId)
+        .select('id');
+
+      if (error) {
+        setDeleteModalError(`No se pudo vaciar el catálogo: ${error.message}`);
+        setDeletingItems(false);
+        return;
+      }
+      deletedCount = data?.length ?? 0;
+    }
+
+    if (deletedCount === 0) {
+      setDeleteModalError(
+        'No se eliminó ningún producto. Verifica tus permisos de administrador o dueño en Supabase.'
+      );
+      setDeletingItems(false);
+      return;
+    }
+
+    if (deleteConfirm.mode === 'single') {
+      setSelectedIds((prev) =>
+        prev.filter((id) => id !== deleteConfirm.item.id)
+      );
+    } else if (deleteConfirm.mode === 'selected') {
+      const deletedSet = new Set(deleteConfirm.ids);
+      setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+    } else {
+      setSelectedIds([]);
+    }
+
+    await onRefreshData();
+    setDeletingItems(false);
+    setDeleteConfirm(null);
+    setSuccessMsg(
+      `Se ${deletedCount === 1 ? 'eliminó 1 producto' : `eliminaron ${deletedCount} productos`} permanentemente del catálogo.`
+    );
+  }
+
+  // ---- Handlers para Catálogos Visuales PDF / Imagen ----
+  function handleVisualFileSelect(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !esDueno) return;
+
+    setVisualError(null);
+    setVisualSuccess(null);
+
+    const resolved = resolveCatalogoVisualFile(file);
+    if (!resolved) {
+      setVisualFile(null);
+      setVisualError(
+        'Formato no compatible. Selecciona un archivo .pdf, .jpg, .png o .webp.'
+      );
+      return;
+    }
+
+    setVisualFile(file);
+    if (!visualTitle.trim()) {
+      const cleanName = file.name
+        .replace(/\.[^.]+$/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+      if (cleanName) {
+        setVisualTitle(cleanName);
+      }
+    }
+  }
+
+  async function saveCatalogosVisualesList(
+    nextList: CatalogoVisualItem[]
+  ): Promise<string | null> {
+    const nextIdentidad = mergeIdentidadVisual(empresa?.identidad_visual, {
+      catalogos_visuales: nextList as unknown as Json,
+    });
+
+    const { error } = await supabase
+      .from('empresas')
+      .update({ identidad_visual: nextIdentidad })
+      .eq('id', empresaId);
+
+    if (error) {
+      return error.message;
+    }
+
+    await onRefreshData();
+    return null;
+  }
+
+  async function handleUploadVisualCatalog(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!esDueno || uploadingVisual) return;
+
+    setVisualError(null);
+    setVisualSuccess(null);
+
+    const tituloLimpio = visualTitle.trim();
+    if (!tituloLimpio) {
+      setVisualError(
+        'Escribe un título para identificar el catálogo (ej. Catálogo Dama, Menú Pizzas).'
+      );
+      return;
+    }
+
+    if (!visualFile) {
+      setVisualError(
+        'Selecciona un archivo .pdf, .jpg, .png o .webp antes de subir.'
+      );
+      return;
+    }
+
+    setUploadingVisual(true);
+
+    const { publicUrl, tipo, error: uploadError } =
+      await uploadXireMediaCatalogoVisual(visualFile, empresaId);
+
+    if (uploadError || !publicUrl || !tipo) {
+      setVisualError(uploadError ?? 'No se pudo subir el catálogo visual.');
+      setUploadingVisual(false);
+      return;
+    }
+
+    const nuevoDoc: CatalogoVisualItem = {
+      id: `cat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      titulo: tituloLimpio,
+      url: publicUrl,
+      tipo,
+    };
+
+    const nextList = [...catalogosVisuales, nuevoDoc];
+    const dbError = await saveCatalogosVisualesList(nextList);
+
+    if (dbError) {
+      await deleteXireMediaFileByUrl(publicUrl, empresaId);
+      setVisualError(
+        `No se pudo guardar en tu empresa: ${dbError}`
+      );
+      setUploadingVisual(false);
+      return;
+    }
+
+    setVisualTitle('');
+    setVisualFile(null);
+    setUploadingVisual(false);
+    setVisualSuccess(
+      `Catálogo "${tituloLimpio}" publicado correctamente en tu tienda pública.`
+    );
+  }
+
+  async function handleMoveVisual(index: number, direction: -1 | 1) {
+    if (!esDueno || savingVisualOrder) return;
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= catalogosVisuales.length) return;
+
+    setVisualError(null);
+    setVisualSuccess(null);
+    setSavingVisualOrder(true);
+
+    const nextList = [...catalogosVisuales];
+    const [moved] = nextList.splice(index, 1);
+    nextList.splice(targetIndex, 0, moved);
+
+    const dbError = await saveCatalogosVisualesList(nextList);
+    if (dbError) {
+      setVisualError(`No se pudo reordenar: ${dbError}`);
+    }
+    setSavingVisualOrder(false);
+  }
+
+  async function handleConfirmDeleteVisual() {
+    if (!esDueno || !visualDeleteTarget || deletingVisual) return;
+
+    setDeletingVisual(true);
+    setVisualError(null);
+    setVisualSuccess(null);
+
+    const { error: storageError } = await deleteXireMediaFileByUrl(
+      visualDeleteTarget.url,
+      empresaId
+    );
+    if (storageError) {
+      setVisualError(storageError);
+      setDeletingVisual(false);
+      return;
+    }
+
+    const nextList = catalogosVisuales.filter(
+      (doc) => doc.id !== visualDeleteTarget.id
+    );
+    const dbError = await saveCatalogosVisualesList(nextList);
+
+    if (dbError) {
+      setVisualError(`No se pudo actualizar la empresa: ${dbError}`);
+      setDeletingVisual(false);
+      return;
+    }
+
+    const removedTitle = visualDeleteTarget.titulo;
+    setDeletingVisual(false);
+    setVisualDeleteTarget(null);
+    setVisualSuccess(
+      `Catálogo "${removedTitle}" eliminado de Supabase y de xire-media.`
+    );
+  }
+
   const margenEstimado =
     (Number(precio) || 0) - (Number(costoInsumo) || 0);
 
+  const deleteConfirmCount =
+    deleteConfirm?.mode === 'single'
+      ? 1
+      : deleteConfirm?.mode === 'selected'
+        ? deleteConfirm.ids.length
+        : deleteConfirm?.mode === 'all'
+          ? deleteConfirm.total
+          : 0;
+
   return (
     <div className="space-y-5">
+      {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-xl font-bold tracking-tight text-slate-900">
             Catálogo de Productos y Servicios
           </h2>
           <p className="text-sm text-slate-500">
-            Administra precios, costos de insumo e inventario para tu POS y enlace público.
+            Administra tus catálogos visuales (PDF/imagen) y tu inventario estructurado para POS y tienda pública.
           </p>
         </div>
 
@@ -322,7 +706,7 @@ export function CatalogoSection({
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50"
             >
               <FileSpreadsheet className="h-4 w-4 text-slate-600" />
-              Importar masivo (Excel / Texto)
+              Importar Excel / CSV
             </button>
             <button
               type="button"
@@ -336,6 +720,252 @@ export function CatalogoSection({
         )}
       </div>
 
+      {/* Sub-sección: Catálogos, Menús y Listas de Precios (PDF / Imágenes) */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+        <button
+          type="button"
+          onClick={() => setVisualesOpen((prev) => !prev)}
+          className="flex w-full items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-3.5 text-left transition hover:bg-slate-100/70"
+        >
+          <div className="flex items-center gap-3">
+            <div className="bg-brand-accent-soft text-brand-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-xl">
+              <FileText className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Catálogos, Menús y Listas de Precios (PDF / Imágenes)
+                </h3>
+                <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                  {catalogosVisuales.length}{' '}
+                  {catalogosVisuales.length === 1 ? 'archivo' : 'archivos'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                Catálogos Visuales PDF / Imagen destacados arriba de tu tienda pública para ver o descargar en el celular.
+              </p>
+            </div>
+          </div>
+          {visualesOpen ? (
+            <ChevronUp className="h-4 w-4 shrink-0 text-slate-500" />
+          ) : (
+            <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
+          )}
+        </button>
+
+        {visualesOpen && (
+          <div className="space-y-4 p-5">
+            {visualError && (
+              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{visualError}</span>
+              </div>
+            )}
+
+            {visualSuccess && (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{visualSuccess}</span>
+              </div>
+            )}
+
+            {esDueno ? (
+              <form
+                onSubmit={(e) => void handleUploadVisualCatalog(e)}
+                className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+              >
+                <div className="grid gap-3 md:grid-cols-12 md:items-end">
+                  <div className="md:col-span-5">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Título del catálogo o lista *
+                    </label>
+                    <input
+                      type="text"
+                      value={visualTitle}
+                      onChange={(e) => setVisualTitle(e.target.value)}
+                      placeholder="Ej. Catálogo Dama, Menú Pizzas, Tabla de Precios"
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                    />
+                  </div>
+
+                  <div className="md:col-span-4">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Archivo (.pdf, .jpg, .png, .webp) *
+                    </label>
+                    <input
+                      ref={visualInputRef}
+                      type="file"
+                      accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+                      onChange={handleVisualFileSelect}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingVisual}
+                      onClick={() => visualInputRef.current?.click()}
+                      className="mt-1 flex w-full items-center justify-between gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+                    >
+                      <span className="truncate">
+                        {visualFile
+                          ? visualFile.name
+                          : 'Seleccionar PDF o Imagen...'}
+                      </span>
+                      <Upload className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                    </button>
+                  </div>
+
+                  <div className="md:col-span-3">
+                    <button
+                      type="submit"
+                      disabled={uploadingVisual}
+                      className="btn-brand-primary flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
+                    >
+                      {uploadingVisual ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Subiendo...
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="h-3.5 w-3.5" />
+                          Subir catálogo
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500">
+                    Sugerencias:
+                  </span>
+                  {TITULOS_VISUALES_SUGERIDOS.map((sug) => (
+                    <button
+                      key={sug}
+                      type="button"
+                      onClick={() => setVisualTitle(sug)}
+                      className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100"
+                    >
+                      {sug}
+                    </button>
+                  ))}
+                </div>
+              </form>
+            ) : (
+              <div className="flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-800">
+                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Solo el dueño de la empresa puede subir, reordenar o eliminar catálogos visuales.
+                </span>
+              </div>
+            )}
+
+            {catalogosVisuales.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 py-5 text-center text-xs text-slate-500">
+                Aún no has subido catálogos en PDF o imagen. Sube uno arriba para mostrarlo en tu tienda pública.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {catalogosVisuales.map((doc, idx) => (
+                  <article
+                    key={doc.id}
+                    className="flex flex-col justify-between overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs"
+                  >
+                    <div className="flex items-center gap-3 p-3">
+                      <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                        {doc.tipo === 'imagen' ? (
+                          <img
+                            src={doc.url}
+                            alt={doc.titulo}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <FileText className="h-6 w-6 text-rose-600" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                              doc.tipo === 'pdf'
+                                ? 'bg-rose-50 text-rose-700'
+                                : 'bg-sky-50 text-sky-700'
+                            }`}
+                          >
+                            {doc.tipo === 'pdf' ? (
+                              <FileText className="h-3 w-3" />
+                            ) : (
+                              <FileImage className="h-3 w-3" />
+                            )}
+                            {doc.tipo === 'pdf' ? 'PDF' : 'Imagen'}
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            #{idx + 1}
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-sm font-bold text-slate-900">
+                          {doc.titulo}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/60 px-3 py-2">
+                      <a
+                        href={doc.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Ver
+                      </a>
+
+                      {esDueno && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0 || savingVisualOrder}
+                            onClick={() => void handleMoveVisual(idx, -1)}
+                            title="Mover arriba"
+                            aria-label={`Subir ${doc.titulo}`}
+                            className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              idx === catalogosVisuales.length - 1 ||
+                              savingVisualOrder
+                            }
+                            onClick={() => void handleMoveVisual(idx, 1)}
+                            title="Mover abajo"
+                            aria-label={`Bajar ${doc.titulo}`}
+                            className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVisualDeleteTarget(doc)}
+                            title="Eliminar catálogo visual"
+                            aria-label={`Eliminar ${doc.titulo}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-100"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
       {errorMsg && (
         <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -343,68 +973,123 @@ export function CatalogoSection({
         </div>
       )}
 
-      {/* Filtros */}
-      <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-        <div className="relative flex-1 lg:max-w-sm">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input
-            type="search"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por nombre, categoría o descripción..."
-            className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-          />
+      {successMsg && (
+        <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{successMsg}</span>
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={categoriaFiltro}
-            onChange={(e) => setCategoriaFiltro(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 outline-none focus:border-sky-500"
-          >
-            {categorias.map((cat) => (
-              <option key={cat} value={cat}>
-                Categoría: {cat}
-              </option>
-            ))}
-          </select>
+      {/* Filtros y acciones masivas de productos */}
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="relative flex-1 lg:max-w-sm">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Buscar por nombre, categoría o descripción..."
+              className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+            />
+          </div>
 
-          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
-            {(
-              [
-                { id: 'todos', label: 'Todos' },
-                { id: 'activos', label: 'Activos' },
-                { id: 'inactivos', label: 'Inactivos' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setEstadoFiltro(opt.id)}
-                className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
-                  estadoFiltro === opt.id
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={categoriaFiltro}
+              onChange={(e) => setCategoriaFiltro(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 outline-none focus:border-sky-500"
+            >
+              {categorias.map((cat) => (
+                <option key={cat} value={cat}>
+                  Categoría: {cat}
+                </option>
+              ))}
+            </select>
+
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+              {(
+                [
+                  { id: 'todos', label: 'Todos' },
+                  { id: 'activos', label: 'Activos' },
+                  { id: 'inactivos', label: 'Inactivos' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setEstadoFiltro(opt.id)}
+                  className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                    estadoFiltro === opt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
+
+        {canDelete && catalogo.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {validSelectedIds.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDeleteConfirm({
+                        mode: 'selected',
+                        ids: validSelectedIds,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-rose-700"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Eliminar seleccionados ({validSelectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    Deseleccionar
+                  </button>
+                </>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Marca las casillas para eliminar varios productos a la vez.
+                </p>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                openDeleteConfirm({ mode: 'all', total: catalogo.length })
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Vaciar catálogo
+            </button>
+          </div>
+        )}
       </section>
 
-      {/* Lista / Grid */}
+      {/* Lista / Tabla de productos */}
       {itemsFiltrados.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white py-14 text-center shadow-xs">
           <Package className="mx-auto h-8 w-8 text-slate-300" />
           <p className="mt-3 text-sm font-medium text-slate-700">
             {catalogo.length === 0
-              ? 'Tu catálogo aún está vacío'
+              ? 'Tu catálogo de productos aún está vacío'
               : 'No hay productos que coincidan con tu filtro'}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Registra tus productos o servicios para comenzar a vender en el POS.
+            Registra tus productos manualmente o usa la Plantilla Oficial XIRE (Excel / CSV).
           </p>
         </div>
       ) : (
@@ -413,6 +1098,17 @@ export function CatalogoSection({
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <tr>
+                  {canDelete && (
+                    <th className="w-10 px-4 py-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={handleToggleSelectAllFiltered}
+                        aria-label="Seleccionar todos los productos visibles"
+                        className="h-4 w-4 cursor-pointer rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                      />
+                    </th>
+                  )}
                   <th className="px-5 py-3">Producto / Servicio</th>
                   <th className="px-5 py-3">Categoría</th>
                   <th className="px-5 py-3">Precio</th>
@@ -427,13 +1123,25 @@ export function CatalogoSection({
                   const { precioBase, tieneVariantes, variantes } =
                     getPrecioYVariantesItem(item);
                   const margen = precioBase - Number(item.costo_insumo ?? 0);
+                  const isSelected = selectedSet.has(item.id);
                   return (
                     <tr
                       key={item.id}
                       className={`hover:bg-slate-50/70 ${
-                        !item.activo ? 'opacity-65' : ''
-                      }`}
+                        isSelected ? 'bg-rose-50/40' : ''
+                      } ${!item.activo ? 'opacity-65' : ''}`}
                     >
+                      {canDelete && (
+                        <td className="px-4 py-3.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => handleToggleSelectRow(item.id)}
+                            aria-label={`Seleccionar ${item.nombre}`}
+                            className="h-4 w-4 cursor-pointer rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                          />
+                        </td>
+                      )}
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-3">
                           {item.imagen_url ? (
@@ -473,7 +1181,10 @@ export function CatalogoSection({
                             <p>{formatearMonedaMXN(precioBase)}</p>
                             <span
                               title={variantes
-                                .map((v) => `${v.etiqueta}: ${formatearMonedaMXN(v.precio)}`)
+                                .map(
+                                  (v) =>
+                                    `${v.etiqueta}: ${formatearMonedaMXN(v.precio)}`
+                                )
                                 .join(' · ')}
                               className="mt-1 inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700"
                             >
@@ -522,7 +1233,7 @@ export function CatalogoSection({
                       </td>
                       {canEdit && (
                         <td className="px-5 py-3.5 text-right">
-                          <div className="inline-flex items-center gap-2">
+                          <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => openEditModal(item)}
@@ -544,6 +1255,20 @@ export function CatalogoSection({
                               <Power className="h-3.5 w-3.5" />
                               {item.activo ? 'Desactivar' : 'Activar'}
                             </button>
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openDeleteConfirm({ mode: 'single', item })
+                                }
+                                title="Eliminar producto"
+                                aria-label={`Eliminar ${item.nombre}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Eliminar
+                              </button>
+                            )}
                           </div>
                         </td>
                       )}
@@ -556,6 +1281,154 @@ export function CatalogoSection({
         </div>
       )}
 
+      {/* Modal de Confirmación de Eliminación de Productos */}
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900">
+                  {deleteConfirm.mode === 'single'
+                    ? 'Eliminar producto permanentemente'
+                    : deleteConfirm.mode === 'selected'
+                      ? 'Eliminar productos seleccionados'
+                      : 'Vaciar todo el catálogo'}
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                  {deleteConfirm.mode === 'single' ? (
+                    <>
+                      Se eliminará permanentemente{' '}
+                      <strong className="text-slate-900">1 producto</strong> (
+                      <span className="font-semibold text-slate-900">
+                        {deleteConfirm.item.nombre}
+                      </span>
+                      ) de Supabase.
+                    </>
+                  ) : deleteConfirm.mode === 'selected' ? (
+                    <>
+                      Se eliminarán permanentemente{' '}
+                      <strong className="text-rose-700">
+                        {deleteConfirmCount}{' '}
+                        {deleteConfirmCount === 1 ? 'producto' : 'productos'}
+                      </strong>{' '}
+                      seleccionados de Supabase.
+                    </>
+                  ) : (
+                    <>
+                      Esta acción eliminará permanentemente{' '}
+                      <strong className="text-rose-700">
+                        todos los {deleteConfirmCount}{' '}
+                        {deleteConfirmCount === 1 ? 'producto' : 'productos'}
+                      </strong>{' '}
+                      de tu catálogo en Supabase.
+                    </>
+                  )}{' '}
+                  Esta acción no se puede deshacer.
+                </p>
+              </div>
+            </div>
+
+            {deleteModalError && (
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{deleteModalError}</span>
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={deletingItems}
+                onClick={() => {
+                  setDeleteConfirm(null);
+                  setDeleteModalError(null);
+                }}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingItems}
+                onClick={() => void handleConfirmDeleteItems()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deletingItems ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Eliminando...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Sí, eliminar {deleteConfirmCount}{' '}
+                    {deleteConfirmCount === 1 ? 'producto' : 'productos'}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmación de Eliminación de Catálogo Visual */}
+      {visualDeleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900">
+                  Eliminar catálogo visual
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                  ¿Estás seguro de eliminar{' '}
+                  <strong className="text-slate-900">
+                    "{visualDeleteTarget.titulo}"
+                  </strong>{' '}
+                  ({visualDeleteTarget.tipo === 'pdf' ? 'PDF' : 'Imagen'})? Se quitará de tu tienda pública y se borrará permanentemente el archivo en{' '}
+                  <code className="rounded bg-slate-100 px-1">xire-media</code>.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={deletingVisual}
+                onClick={() => setVisualDeleteTarget(null)}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingVisual}
+                onClick={() => void handleConfirmDeleteVisual()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deletingVisual ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Eliminando...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Sí, eliminar archivo
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Crear / Editar */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
@@ -563,7 +1436,9 @@ export function CatalogoSection({
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold text-slate-900">
-                  {editingItem ? 'Editar producto / servicio' : 'Nuevo producto / servicio'}
+                  {editingItem
+                    ? 'Editar producto / servicio'
+                    : 'Nuevo producto / servicio'}
                 </h3>
                 <p className="text-xs text-slate-500">
                   Disponible inmediatamente en el POS cuando esté activo.
@@ -780,7 +1655,10 @@ export function CatalogoSection({
                 {variantesForm.length > 0 && (
                   <div className="space-y-2">
                     {variantesForm.map((v) => (
-                      <div key={v.uid} className="grid grid-cols-12 items-center gap-2">
+                      <div
+                        key={v.uid}
+                        className="grid grid-cols-12 items-center gap-2"
+                      >
                         <input
                           type="text"
                           value={v.etiqueta}
@@ -908,7 +1786,8 @@ export function CatalogoSection({
           </div>
         </div>
       )}
-      {/* Modal Importar Masivo */}
+
+      {/* Modal Importar Excel / CSV */}
       {importModalOpen && (
         <ImportarCatalogoModal
           empresaId={empresaId}

@@ -51,6 +51,15 @@ export interface DatosFiscalesEmpresa {
   regimen?: string;
 }
 
+export type CatalogoVisualTipo = 'pdf' | 'imagen';
+
+export interface CatalogoVisualItem {
+  id: string;
+  titulo: string;
+  url: string;
+  tipo: CatalogoVisualTipo;
+}
+
 export interface IdentidadVisualEmpresa {
   logo_url?: string;
   color_primario?: string;
@@ -58,6 +67,7 @@ export interface IdentidadVisualEmpresa {
   whatsapp?: string;
   ubicacion?: string;
   mensaje_bienvenida?: string;
+  catalogos_visuales?: CatalogoVisualItem[];
 }
 
 export interface Database {
