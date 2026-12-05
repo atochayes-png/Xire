@@ -83,16 +83,134 @@ alter table public.ordenes
     )
   );
 
--- Permite origen 'chat_ia' en `public.citas` si la tabla ya existe
-do $$
-begin
-  if to_regclass('public.citas') is not null then
-    alter table public.citas drop constraint if exists citas_origen_check;
-    alter table public.citas
-      add constraint citas_origen_check
-      check (origen in ('panel', 'tienda_publica', 'chat_ia'));
-  end if;
-end $$;
+-- ============================================================================
+-- 1B. TABLA `public.citas` (CREACIÓN IDEMPOTENTE PREVIA A POLÍTICAS Y RPCs)
+-- ============================================================================
+
+create table if not exists public.citas (
+  id uuid primary key default gen_random_uuid(),
+  empresa_id uuid not null references public.empresas(id) on delete cascade,
+  folio text not null,
+  fecha date not null,
+  hora text not null,
+  cliente_nombre text not null,
+  cliente_celular text not null,
+  servicio_id uuid references public.catalogo_items(id) on delete set null,
+  servicio_nombre text,
+  estado text not null default 'pendiente',
+  notas text,
+  origen text not null default 'panel',
+  creado_por uuid references public.perfiles_usuarios(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint citas_estado_check check (
+    estado in ('pendiente', 'confirmada', 'completada', 'cancelada')
+  ),
+  constraint citas_origen_check check (
+    origen in ('panel', 'tienda_publica', 'chat_ia')
+  ),
+  constraint citas_hora_formato_check check (
+    hora ~ '^([01][0-9]|2[0-3]):(00|30)$'
+  )
+);
+
+-- Asegura que `citas_origen_check` permita 'chat_ia' si la tabla ya existía antes
+alter table public.citas drop constraint if exists citas_origen_check;
+alter table public.citas
+  add constraint citas_origen_check
+  check (origen in ('panel', 'tienda_publica', 'chat_ia'));
+
+create index if not exists citas_empresa_fecha_idx
+  on public.citas (empresa_id, fecha, hora);
+
+create unique index if not exists citas_empresa_fecha_hora_activa_idx
+  on public.citas (empresa_id, fecha, hora)
+  where estado <> 'cancelada';
+
+alter table public.citas enable row level security;
+
+grant select, insert, update, delete on public.citas to authenticated;
+grant insert on public.citas to anon;
+
+drop policy if exists "citas_select_tenant" on public.citas;
+create policy "citas_select_tenant"
+  on public.citas
+  for select
+  to authenticated
+  using (empresa_id = public.current_user_empresa_id());
+
+drop policy if exists "citas_insert_tenant" on public.citas;
+create policy "citas_insert_tenant"
+  on public.citas
+  for insert
+  to authenticated
+  with check (
+    empresa_id = public.current_user_empresa_id()
+    and public.current_user_rol() in ('dueno', 'admin', 'operativo')
+  );
+
+drop policy if exists "citas_update_tenant" on public.citas;
+create policy "citas_update_tenant"
+  on public.citas
+  for update
+  to authenticated
+  using (
+    empresa_id = public.current_user_empresa_id()
+    and public.current_user_rol() in ('dueno', 'admin', 'operativo')
+  )
+  with check (
+    empresa_id = public.current_user_empresa_id()
+    and public.current_user_rol() in ('dueno', 'admin', 'operativo')
+  );
+
+drop policy if exists "citas_delete_tenant" on public.citas;
+create policy "citas_delete_tenant"
+  on public.citas
+  for delete
+  to authenticated
+  using (
+    empresa_id = public.current_user_empresa_id()
+    and public.current_user_rol() in ('dueno', 'admin')
+  );
+
+drop policy if exists "citas_insert_public_tienda" on public.citas;
+create policy "citas_insert_public_tienda"
+  on public.citas
+  for insert
+  to anon, authenticated
+  with check (
+    estado = 'pendiente'
+    and origen in ('tienda_publica', 'chat_ia')
+    and creado_por is null
+    and exists (
+      select 1
+      from public.empresas e
+      where e.id = citas.empresa_id
+        and e.activa = true
+    )
+  );
+
+create or replace function public.get_horas_ocupadas_publicas(
+  p_empresa_id uuid,
+  p_fecha date
+)
+returns table (hora text)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select c.hora
+  from public.citas c
+  inner join public.empresas e on e.id = c.empresa_id
+  where c.empresa_id = p_empresa_id
+    and c.fecha = p_fecha
+    and c.estado <> 'cancelada'
+    and e.activa = true;
+$$;
+
+revoke all on function public.get_horas_ocupadas_publicas(uuid, date) from public;
+grant execute on function public.get_horas_ocupadas_publicas(uuid, date) to anon, authenticated;
 
 -- ============================================================================
 -- 2. TABLA `public.alertas_inventario` Y POLÍTICAS RLS MULTI-TENANT
