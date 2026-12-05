@@ -3,8 +3,12 @@ import {
   AlertCircle,
   Banknote,
   BookOpen,
+  CalendarDays,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -24,6 +28,7 @@ import {
   Store,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import {
@@ -31,15 +36,24 @@ import {
   getBrandCssVars,
   getContrastTextColor,
   hexToRgba,
+  parseBloquesActivos,
   parseDatosCobro,
   parseIdentidadVisual,
 } from '@/lib/branding';
 import { getPrecioYVariantesItem } from '@/lib/catalogo';
 import { AsistenteChatWidget } from '@/pages/publico/AsistenteChatWidget';
 import {
+  fechaLocalHoyInput,
+  formatearFechaCorta,
   formatearMonedaMXN,
   generarFolioTicket,
 } from '@/lib/format';
+import {
+  formatearHora12,
+  generarFolioCita,
+  obtenerDisponibilidadFecha,
+  obtenerEstadoHorarioEnVivo,
+} from '@/lib/horarios';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import type {
@@ -53,8 +67,25 @@ import type {
 
 type PublicoEmpresa = Pick<
   Empresa,
-  'id' | 'nombre' | 'slug' | 'giro' | 'identidad_visual' | 'datos_cobro' | 'activa'
+  | 'id'
+  | 'nombre'
+  | 'slug'
+  | 'giro'
+  | 'identidad_visual'
+  | 'datos_cobro'
+  | 'bloques_activos'
+  | 'activa'
 >;
+
+interface ConfirmedCitaSummary {
+  folio: string;
+  fecha: string;
+  hora: string;
+  clienteNombre: string;
+  clienteCelular: string;
+  servicioNombre: string;
+  notas: string;
+}
 
 type MetodoPagoPublico = 'efectivo' | 'transferencia';
 
@@ -187,6 +218,27 @@ export function PublicoPage() {
   const [confirmedOrder, setConfirmedOrder] =
     useState<ConfirmedOrderSummary | null>(null);
 
+  // Horario en vivo y desglose
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [horariosDesgloseOpen, setHorariosDesgloseOpen] = useState(false);
+
+  // Reserva de citas pública (cuando bloque Agenda / Citas está activo)
+  const hoyIso = fechaLocalHoyInput();
+  const [citaModalOpen, setCitaModalOpen] = useState(false);
+  const [fechaCita, setFechaCita] = useState(hoyIso);
+  const [horaCita, setHoraCita] = useState('');
+  const [horasOcupadasCita, setHorasOcupadasCita] = useState<string[]>([]);
+  const [loadingHorasCita, setLoadingHorasCita] = useState(false);
+  const [citaServicioId, setCitaServicioId] = useState('');
+  const [citaServicioCustom, setCitaServicioCustom] = useState('');
+  const [citaNombre, setCitaNombre] = useState('');
+  const [citaCelular, setCitaCelular] = useState('');
+  const [citaNotas, setCitaNotas] = useState('');
+  const [submittingCita, setSubmittingCita] = useState(false);
+  const [citaError, setCitaError] = useState<string | null>(null);
+  const [confirmedCita, setConfirmedCita] =
+    useState<ConfirmedCitaSummary | null>(null);
+
   const loadStore = useCallback(async () => {
     if (!slug) {
       setNotFound(true);
@@ -208,7 +260,7 @@ export function PublicoPage() {
     const { data: empresaData, error: empresaError } = await supabase
       .from('empresas')
       .select(
-        'id, nombre, slug, giro, identidad_visual, datos_cobro, activa'
+        'id, nombre, slug, giro, identidad_visual, datos_cobro, bloques_activos, activa'
       )
       .eq('slug', slug.toLowerCase())
       .maybeSingle();
@@ -264,10 +316,88 @@ export function PublicoPage() {
     };
   }, [empresa?.nombre]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const identidad = useMemo(
     () => parseIdentidadVisual(empresa?.identidad_visual),
     [empresa?.identidad_visual]
   );
+  const bloquesActivos = useMemo(
+    () => parseBloquesActivos(empresa?.bloques_activos),
+    [empresa?.bloques_activos]
+  );
+  const agendaCitasActivo = Boolean(bloquesActivos.agenda_citas);
+  const horarioEnVivo = useMemo(
+    () =>
+      obtenerEstadoHorarioEnVivo(
+        identidad.entrenamiento_asistente.horarios_estructurados,
+        new Date(nowTick)
+      ),
+    [identidad.entrenamiento_asistente.horarios_estructurados, nowTick]
+  );
+  const hoyDiaSemana = new Date(nowTick).getDay();
+
+  useEffect(() => {
+    if (!citaModalOpen || !empresa?.id || !agendaCitasActivo || !fechaCita) {
+      return;
+    }
+
+    let cancelled = false;
+    async function fetchHorasOcupadas() {
+      if (!empresa?.id) return;
+      setLoadingHorasCita(true);
+      const { data, error } = await supabase.rpc('get_horas_ocupadas_publicas', {
+        p_empresa_id: empresa.id,
+        p_fecha: fechaCita,
+      });
+
+      if (cancelled) return;
+      if (error) {
+        setHorasOcupadasCita([]);
+      } else {
+        setHorasOcupadasCita((data ?? []).map((row) => row.hora));
+      }
+      setLoadingHorasCita(false);
+    }
+
+    void fetchHorasOcupadas();
+    return () => {
+      cancelled = true;
+    };
+  }, [agendaCitasActivo, citaModalOpen, empresa?.id, fechaCita]);
+
+  const disponibilidadCita = useMemo(
+    () =>
+      obtenerDisponibilidadFecha(
+        fechaCita,
+        identidad.entrenamiento_asistente.horarios_estructurados,
+        horasOcupadasCita,
+        { bloquearHorasPasadasHoy: true, now: new Date(nowTick) }
+      ),
+    [
+      fechaCita,
+      horasOcupadasCita,
+      identidad.entrenamiento_asistente.horarios_estructurados,
+      nowTick,
+    ]
+  );
+
+  useEffect(() => {
+    if (!disponibilidadCita.abierto) {
+      setHoraCita('');
+      return;
+    }
+    const stillValid = disponibilidadCita.slots.some(
+      (s) => s.hora === horaCita && s.disponible
+    );
+    if (!stillValid) {
+      const first = disponibilidadCita.slots.find((s) => s.disponible);
+      setHoraCita(first ? first.hora : '');
+    }
+  }, [disponibilidadCita, horaCita]);
   const brandCssVars = useMemo(() => getBrandCssVars(identidad), [identidad]);
   const primaryFg = useMemo(
     () => getContrastTextColor(identidad.color_primario),
@@ -410,6 +540,105 @@ export function PublicoPage() {
     } catch {
       // Fallback silencioso
     }
+  }
+
+  function openCitaModal() {
+    setCitaError(null);
+    setConfirmedCita(null);
+    setCitaModalOpen(true);
+  }
+
+  async function handleConfirmCita(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!empresa || !empresa.activa || !agendaCitasActivo) return;
+
+    setCitaError(null);
+
+    if (!disponibilidadCita.fechaValida) {
+      setCitaError('Selecciona una fecha válida para tu cita.');
+      return;
+    }
+
+    if (!disponibilidadCita.abierto) {
+      setCitaError(
+        disponibilidadCita.mensajeCerrado ??
+          'Negocio cerrado este día según tu horario configurado'
+      );
+      return;
+    }
+
+    const slotSelected = disponibilidadCita.slots.find(
+      (s) => s.hora === horaCita
+    );
+    if (!slotSelected || !slotSelected.disponible) {
+      setCitaError('Elige un horario disponible para reservar tu cita.');
+      return;
+    }
+
+    const cleanNombre = citaNombre.trim();
+    if (!cleanNombre) {
+      setCitaError('Ingresa tu nombre para confirmar la cita.');
+      return;
+    }
+
+    const cleanCel = extraerDiezDigitosMX(citaCelular);
+    if (!cleanCel) {
+      setCitaError('Ingresa un celular válido de 10 dígitos para contactarte.');
+      return;
+    }
+
+    const selectedItem =
+      catalogo.find((i) => i.id === citaServicioId) ?? null;
+    const servicioNombreFinal =
+      selectedItem?.nombre || citaServicioCustom.trim() || 'Cita general';
+
+    const folio = generarFolioCita(Math.floor(Math.random() * 900));
+    setSubmittingCita(true);
+
+    const { error } = await supabase.from('citas').insert({
+      empresa_id: empresa.id,
+      folio,
+      fecha: fechaCita,
+      hora: slotSelected.hora,
+      cliente_nombre: cleanNombre,
+      cliente_celular: cleanCel,
+      servicio_id: selectedItem ? selectedItem.id : null,
+      servicio_nombre: servicioNombreFinal,
+      estado: 'pendiente',
+      notas: citaNotas.trim() || null,
+      origen: 'tienda_publica',
+      creado_por: null,
+    });
+
+    if (error) {
+      if (error.code === '23505') {
+        setCitaError(
+          'Ese horario acaba de ser reservado. Por favor elige otro horario disponible.'
+        );
+        setHorasOcupadasCita((prev) =>
+          prev.includes(slotSelected.hora) ? prev : [...prev, slotSelected.hora]
+        );
+      } else {
+        setCitaError(`No se pudo registrar tu cita: ${error.message}`);
+      }
+      setSubmittingCita(false);
+      return;
+    }
+
+    setConfirmedCita({
+      folio,
+      fecha: fechaCita,
+      hora: slotSelected.hora,
+      clienteNombre: cleanNombre,
+      clienteCelular: cleanCel,
+      servicioNombre: servicioNombreFinal,
+      notas: citaNotas.trim(),
+    });
+    setHorasOcupadasCita((prev) =>
+      prev.includes(slotSelected.hora) ? prev : [...prev, slotSelected.hora]
+    );
+    setCitaNotas('');
+    setSubmittingCita(false);
   }
 
   function openCheckoutDrawer() {
@@ -644,6 +873,20 @@ export function PublicoPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {agendaCitasActivo && (
+                <button
+                  type="button"
+                  onClick={openCitaModal}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-slate-900 shadow-xs transition hover:bg-slate-100"
+                >
+                  <CalendarDays
+                    className="h-3.5 w-3.5"
+                    style={{ color: identidad.color_acento }}
+                  />
+                  Agendar cita
+                </button>
+              )}
+
               {(identidad.ubicacion || identidad.maps_url) && (
                 <a
                   href={buildLocationHref(identidad.ubicacion, identidad.maps_url)}
@@ -678,11 +921,107 @@ export function PublicoPage() {
               )}
             </div>
           </div>
+
+          {/* Indicador en vivo de horarios y desglose por días */}
+          <div className="mt-4 border-t border-white/15 pt-3">
+            <button
+              type="button"
+              onClick={() => setHorariosDesgloseOpen((prev) => !prev)}
+              className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3.5 py-1.5 text-xs font-semibold backdrop-blur-xs transition hover:bg-white/25"
+            >
+              <span>{horarioEnVivo.mensajeCorto}</span>
+              {horariosDesgloseOpen ? (
+                <ChevronUp className="h-3.5 w-3.5 opacity-85" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 opacity-85" />
+              )}
+            </button>
+
+            {horariosDesgloseOpen && (
+              <div className="mt-3 max-w-md rounded-2xl border border-white/20 bg-white/95 p-3.5 text-xs text-slate-800 shadow-lg">
+                <div className="mb-2 flex items-center gap-1.5 font-bold text-slate-900">
+                  <Clock
+                    className="h-3.5 w-3.5"
+                    style={{ color: identidad.color_acento }}
+                  />
+                  <span>Horarios de atención por día</span>
+                </div>
+                <ul className="space-y-1">
+                  {horarioEnVivo.desgloseDias.map((d) => {
+                    const esHoy = d.dia_semana === hoyDiaSemana;
+                    return (
+                      <li
+                        key={d.dia_semana}
+                        className={`flex items-center justify-between gap-3 rounded-lg px-2.5 py-1 ${
+                          esHoy
+                            ? 'bg-slate-100 font-bold text-slate-900'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        <span>
+                          {d.nombre}
+                          {esHoy ? ' (Hoy)' : ''}
+                        </span>
+                        <span
+                          className={
+                            d.abierto ? 'text-slate-900' : 'italic text-slate-400'
+                          }
+                        >
+                          {d.textoHorario}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
       {/* Contenido principal */}
       <main className="mx-auto max-w-5xl space-y-5 px-4 py-5 sm:px-6">
+        {/* Banner Agenda / Citas cuando el bloque está activo */}
+        {agendaCitasActivo && (
+          <section
+            style={{ borderLeft: `4px solid ${identidad.color_acento}` }}
+            className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:p-5"
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                style={{
+                  backgroundColor: hexToRgba(identidad.color_acento, 0.12),
+                  color: identidad.color_acento,
+                }}
+              >
+                <CalendarDays className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 sm:text-base">
+                  Agenda tu cita en línea
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Consulta fechas y horarios disponibles en tiempo real según nuestro horario de atención.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={openCitaModal}
+              style={{
+                backgroundColor: identidad.color_primario,
+                color: primaryFg,
+              }}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold shadow-xs transition hover:brightness-110"
+            >
+              <CalendarDays className="h-4 w-4" />
+              Reservar cita ahora
+            </button>
+          </section>
+        )}
+
         {/* Catálogos Visuales PDF / Imágenes */}
         {identidad.catalogos_visuales.length > 0 && (
           <section
@@ -1604,6 +1943,323 @@ export function PublicoPage() {
         </div>
       )}
 
+      {/* Modal de Reserva de Cita Pública */}
+      {citaModalOpen && agendaCitasActivo && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 sm:items-center sm:p-4">
+          <div className="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-2xl">
+            <div
+              className="flex items-center justify-between px-5 py-4"
+              style={{
+                backgroundColor: identidad.color_primario,
+                color: primaryFg,
+              }}
+            >
+              <div className="flex items-center gap-2.5">
+                <CalendarDays className="h-5 w-5" />
+                <div>
+                  <h2 className="text-base font-bold">
+                    {confirmedCita ? '¡Cita solicitada!' : 'Agendar cita'}
+                  </h2>
+                  <p className="text-[11px] opacity-80">{empresa.nombre}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingCita}
+                onClick={() => setCitaModalOpen(false)}
+                className="rounded-lg p-1.5 hover:bg-white/15"
+                aria-label="Cerrar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {confirmedCita ? (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-center">
+                    <CheckCircle2 className="mx-auto h-9 w-9 text-emerald-600" />
+                    <p className="mt-2 text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                      Folio de cita
+                    </p>
+                    <p className="mt-0.5 font-mono text-lg font-extrabold text-slate-900">
+                      {confirmedCita.folio}
+                    </p>
+                    <p className="mt-1 text-xs text-emerald-800">
+                      Tu solicitud quedó registrada. Confirma tu asistencia por WhatsApp.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
+                    <p>
+                      Fecha:{' '}
+                      <strong className="text-slate-900">
+                        {formatearFechaCorta(`${confirmedCita.fecha}T12:00:00`)}
+                      </strong>
+                    </p>
+                    <p>
+                      Hora:{' '}
+                      <strong className="text-slate-900">
+                        {formatearHora12(confirmedCita.hora)}
+                      </strong>
+                    </p>
+                    <p>
+                      Servicio:{' '}
+                      <strong className="text-slate-900">
+                        {confirmedCita.servicioNombre}
+                      </strong>
+                    </p>
+                    <p>
+                      Cliente:{' '}
+                      <strong className="text-slate-900">
+                        {confirmedCita.clienteNombre} (
+                        {formatearCelularMX(confirmedCita.clienteCelular)})
+                      </strong>
+                    </p>
+                  </div>
+
+                  <a
+                    href={`${
+                      identidad.whatsapp
+                        ? `https://wa.me/52${identidad.whatsapp}`
+                        : 'https://wa.me/'
+                    }?text=${encodeURIComponent(
+                      `Hola *${empresa.nombre}*, acabo de reservar una cita:\n\n📅 *Folio:* ${confirmedCita.folio}\n🗓 *Fecha:* ${formatearFechaCorta(`${confirmedCita.fecha}T12:00:00`)}\n🕒 *Hora:* ${formatearHora12(confirmedCita.hora)}\n🛠 *Servicio:* ${confirmedCita.servicioNombre}\n👤 *Nombre:* ${confirmedCita.clienteNombre}\n📱 *Celular:* ${formatearCelularMX(confirmedCita.clienteCelular)}${confirmedCita.notas ? `\n📝 *Notas:* ${confirmedCita.notas}` : ''}`
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-emerald-700"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    Confirmar cita por WhatsApp
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmedCita(null);
+                      setCitaModalOpen(false);
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Volver a la tienda
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleConfirmCita} className="space-y-4">
+                  {citaError && (
+                    <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>{citaError}</span>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Elige la fecha *
+                    </label>
+                    <input
+                      type="date"
+                      min={hoyIso}
+                      required
+                      value={fechaCita}
+                      onChange={(e) => setFechaCita(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-slate-500"
+                    />
+                  </div>
+
+                  {disponibilidadCita.fechaValida &&
+                  !disponibilidadCita.abierto ? (
+                    <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                      <div>
+                        <p className="font-bold">
+                          {disponibilidadCita.mensajeCerrado}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-rose-700">
+                          El día {disponibilidadCita.diaNombre} no tenemos servicio. Por favor selecciona otro día en el calendario.
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-semibold text-slate-700">
+                          Horarios disponibles ({disponibilidadCita.diaNombre}) *
+                        </label>
+                        {loadingHorasCita ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            Consultando...
+                          </span>
+                        ) : (
+                          disponibilidadCita.aperturaLabel &&
+                          disponibilidadCita.cierreLabel && (
+                            <span className="text-[11px] text-slate-500">
+                              {disponibilidadCita.aperturaLabel} –{' '}
+                              {disponibilidadCita.cierreLabel}
+                            </span>
+                          )
+                        )}
+                      </div>
+
+                      {disponibilidadCita.slots.length === 0 ? (
+                        <p className="mt-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
+                          No hay horarios disponibles para esta fecha.
+                        </p>
+                      ) : (
+                        <div className="mt-2 grid grid-cols-3 gap-1.5 sm:grid-cols-4">
+                          {disponibilidadCita.slots.map((slot) => {
+                            const selected = horaCita === slot.hora;
+                            return (
+                              <button
+                                key={slot.hora}
+                                type="button"
+                                disabled={!slot.disponible}
+                                onClick={() => setHoraCita(slot.hora)}
+                                style={
+                                  selected && slot.disponible
+                                    ? {
+                                        backgroundColor:
+                                          identidad.color_primario,
+                                        color: primaryFg,
+                                        borderColor: identidad.color_primario,
+                                      }
+                                    : undefined
+                                }
+                                className={`rounded-xl border px-2 py-2 text-center text-[11px] font-semibold transition ${
+                                  !slot.disponible
+                                    ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through'
+                                    : selected
+                                      ? 'shadow-xs'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50'
+                                }`}
+                                title={
+                                  slot.ocupado
+                                    ? 'Horario ya reservado'
+                                    : slot.pasado
+                                      ? 'Horario pasado'
+                                      : slot.label
+                                }
+                              >
+                                {slot.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Servicio o motivo
+                    </label>
+                    {catalogo.length > 0 && (
+                      <select
+                        value={citaServicioId}
+                        onChange={(e) => setCitaServicioId(e.target.value)}
+                        disabled={!disponibilidadCita.abierto}
+                        className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-500 disabled:bg-slate-100"
+                      >
+                        <option value="">Otro motivo / servicio</option>
+                        {catalogo.map((it) => (
+                          <option key={it.id} value={it.id}>
+                            {it.nombre}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {!citaServicioId && (
+                      <input
+                        type="text"
+                        disabled={!disponibilidadCita.abierto}
+                        value={citaServicioCustom}
+                        onChange={(e) => setCitaServicioCustom(e.target.value)}
+                        placeholder="Ej. Consulta, corte, cotización..."
+                        className="mt-2 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-500 disabled:bg-slate-100"
+                      />
+                    )}
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Tu nombre *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        disabled={!disponibilidadCita.abierto}
+                        value={citaNombre}
+                        onChange={(e) => setCitaNombre(e.target.value)}
+                        placeholder="Ej. Laura Méndez"
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-500 disabled:bg-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Tu celular (10 dígitos) *
+                      </label>
+                      <input
+                        type="tel"
+                        inputMode="numeric"
+                        required
+                        disabled={!disponibilidadCita.abierto}
+                        value={citaCelular}
+                        onChange={(e) => setCitaCelular(e.target.value)}
+                        placeholder="9991234567"
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-500 disabled:bg-slate-100"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Notas (opcional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      disabled={!disponibilidadCita.abierto}
+                      value={citaNotas}
+                      onChange={(e) => setCitaNotas(e.target.value)}
+                      placeholder="Comentarios adicionales..."
+                      className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-500 disabled:bg-slate-100"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      submittingCita ||
+                      !disponibilidadCita.abierto ||
+                      !horaCita
+                    }
+                    style={{
+                      backgroundColor: identidad.color_primario,
+                      color: primaryFg,
+                    }}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold shadow-sm transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {submittingCita ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Reservando cita...
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="h-4 w-4" />
+                        Confirmar cita
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Widget de Chat Vivo "Asistente XIRE" */}
       <AsistenteChatWidget
         empresaId={empresa.id}
@@ -1612,7 +2268,7 @@ export function PublicoPage() {
         datosCobro={datosCobro}
         catalogo={catalogo}
         hasStickyCartBar={totalUnidades > 0}
-        hiddenByModal={cartOpen}
+        hiddenByModal={cartOpen || citaModalOpen}
       />
     </div>
   );

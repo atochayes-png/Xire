@@ -1,8 +1,16 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import {
   AlertCircle,
   Bot,
   Building2,
+  CalendarDays,
   CheckCircle2,
   Clock,
   Image as ImageIcon,
@@ -27,18 +35,32 @@ import {
   extractColorsFromLogoImage,
   getContrastTextColor,
   hexToRgba,
+  mergeBloquesActivos,
   mergeIdentidadVisual,
   normalizeHexColor,
   PALETAS_MARCA_SUGERIDAS,
+  parseBloquesActivos,
   parseDatosCobro,
   parseIdentidadVisual,
   uploadXireMediaImage,
 } from '@/lib/branding';
+import {
+  buildDefaultHorariosEstructurados,
+  DIAS_SEMANA_LABELS,
+  DIAS_SEMANA_ORDEN,
+  generarTextoResumenHorarios,
+  hora24AMinutos,
+  MAX_HORA_MINUTOS,
+  minutosAHora24,
+  OPCIONES_HORA_30_MIN,
+} from '@/lib/horarios';
 import { leerJsonObjeto } from '@/lib/format';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type {
   Empresa,
+  HorarioDiaConfig,
+  HorarioDiaSemana,
   Json,
   PerfilUsuario,
   TonoAsistente,
@@ -111,18 +133,29 @@ export function ConfiguracionSection({
   const [razonSocial, setRazonSocial] = useState('');
   const [regimen, setRegimen] = useState('');
 
-  // Entrenamiento de Asistente XIRE
+  // Entrenamiento de Asistente XIRE y Horarios
   const [asistenteActivo, setAsistenteActivo] = useState(true);
   const [nombreAsistente, setNombreAsistente] = useState(DEFAULT_ASISTENTE_NOMBRE);
   const [tonoAsistente, setTonoAsistente] = useState<TonoAsistente>('amigable');
-  const [horariosAsistente, setHorariosAsistente] = useState('');
+  const [horariosEstructurados, setHorariosEstructurados] = useState<
+    HorarioDiaConfig[]
+  >(() => buildDefaultHorariosEstructurados());
+  const [horariosPersonalizados, setHorariosPersonalizados] = useState(false);
   const [tieneEnvio, setTieneEnvio] = useState(false);
   const [detallesEnvio, setDetallesEnvio] = useState('');
   const [reglasNegocio, setReglasNegocio] = useState('');
 
+  // Bloques activos (Agenda / Citas)
+  const [agendaCitasActivo, setAgendaCitasActivo] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const resumenHorariosGenerado = useMemo(
+    () => generarTextoResumenHorarios(horariosEstructurados),
+    [horariosEstructurados]
+  );
 
   useEffect(() => {
     if (syncedEmpresaIdRef.current === empresa.id) return;
@@ -131,6 +164,7 @@ export function ConfiguracionSection({
     const identidad = parseIdentidadVisual(empresa.identidad_visual);
     const cobro = parseDatosCobro(empresa.datos_cobro);
     const fiscales = leerJsonObjeto(empresa.datos_fiscales);
+    const bloques = parseBloquesActivos(empresa.bloques_activos);
 
     setLogoUrl(identidad.logo_url);
     setColorPrimario(identidad.color_primario);
@@ -151,10 +185,21 @@ export function ConfiguracionSection({
     setAsistenteActivo(asistente.activo);
     setNombreAsistente(asistente.nombre_asistente);
     setTonoAsistente(asistente.tono);
-    setHorariosAsistente(asistente.horarios);
+    if (
+      asistente.horarios_estructurados &&
+      asistente.horarios_estructurados.length > 0
+    ) {
+      setHorariosEstructurados(asistente.horarios_estructurados);
+      setHorariosPersonalizados(true);
+    } else {
+      setHorariosEstructurados(buildDefaultHorariosEstructurados());
+      setHorariosPersonalizados(false);
+    }
     setTieneEnvio(asistente.tiene_envio);
     setDetallesEnvio(asistente.detalles_envio);
     setReglasNegocio(asistente.reglas_negocio);
+
+    setAgendaCitasActivo(Boolean(bloques.agenda_citas));
   }, [empresa]);
 
   async function handleLogoChange(event: ChangeEvent<HTMLInputElement>) {
@@ -234,6 +279,72 @@ export function ConfiguracionSection({
     }
   }
 
+  function handleToggleDiaHorario(dia: HorarioDiaSemana) {
+    if (!esDueno) return;
+    setHorariosEstructurados((prev) =>
+      prev.map((item) =>
+        item.dia_semana === dia ? { ...item, abierto: !item.abierto } : item
+      )
+    );
+  }
+
+  function handleChangeHoraDia(
+    dia: HorarioDiaSemana,
+    campo: 'apertura' | 'cierre',
+    valor: string
+  ) {
+    if (!esDueno) return;
+    setHorariosEstructurados((prev) =>
+      prev.map((item) => {
+        if (item.dia_semana !== dia) return item;
+        if (campo === 'apertura') {
+          const apMin = hora24AMinutos(valor) ?? 9 * 60;
+          const ciMin = hora24AMinutos(item.cierre) ?? 19 * 60;
+          let nextCierre = item.cierre;
+          if (ciMin <= apMin) {
+            nextCierre = minutosAHora24(Math.min(MAX_HORA_MINUTOS, apMin + 30));
+          }
+          // Si apertura quedó en 23:30, retrocede a 23:00 para mantener al menos 30 min de ventana
+          const safeApertura =
+            apMin >= MAX_HORA_MINUTOS
+              ? minutosAHora24(MAX_HORA_MINUTOS - 30)
+              : valor;
+          return {
+            ...item,
+            apertura: safeApertura,
+            cierre: nextCierre,
+          };
+        }
+        const apMin = hora24AMinutos(item.apertura) ?? 9 * 60;
+        const ciMin = hora24AMinutos(valor) ?? 19 * 60;
+        if (ciMin <= apMin) {
+          return item;
+        }
+        return { ...item, cierre: valor };
+      })
+    );
+  }
+
+  function handleAplicarHorarioRapido(diasObjetivo: HorarioDiaSemana[]) {
+    if (!esDueno) return;
+    setHorariosEstructurados((prev) => {
+      const lunes = prev.find((h) => h.dia_semana === 1);
+      const aperturaBase = lunes?.apertura || '09:00';
+      const cierreBase = lunes?.cierre || '19:00';
+      const setTarget = new Set<HorarioDiaSemana>(diasObjetivo);
+
+      return prev.map((item) => {
+        if (!setTarget.has(item.dia_semana)) return item;
+        return {
+          ...item,
+          abierto: true,
+          apertura: aperturaBase,
+          cierre: cierreBase,
+        };
+      });
+    });
+  }
+
   async function handleSaveConfig(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!esDueno) return;
@@ -287,11 +398,19 @@ export function ConfiguracionSection({
           activo: asistenteActivo,
           nombre_asistente: cleanNombreAsistente,
           tono: tonoAsistente,
-          horarios: horariosAsistente.trim(),
+          horarios: resumenHorariosGenerado,
+          horarios_estructurados: horariosEstructurados as unknown as Json,
           tiene_envio: tieneEnvio,
           detalles_envio: detallesEnvio.trim(),
           reglas_negocio: reglasNegocio.trim(),
         },
+      }
+    );
+
+    const nextBloquesActivos: Json = mergeBloquesActivos(
+      empresa.bloques_activos,
+      {
+        agenda_citas: agendaCitasActivo,
       }
     );
 
@@ -315,6 +434,7 @@ export function ConfiguracionSection({
       .from('empresas')
       .update({
         identidad_visual: nextIdentidadVisual,
+        bloques_activos: nextBloquesActivos,
         datos_cobro: nextDatosCobro,
         datos_fiscales: nextDatosFiscales,
       })
@@ -330,10 +450,11 @@ export function ConfiguracionSection({
     setColorAcento(cleanAccent);
     setWhatsapp(cleanWhatsapp);
     setNombreAsistente(cleanNombreAsistente);
+    setHorariosPersonalizados(true);
     await onRefreshData();
     setSaving(false);
     setSuccessMsg(
-      'Configuración, asistente virtual, datos de cobro e información fiscal actualizados correctamente.'
+      'Configuración, horarios, asistente virtual, datos de cobro e información fiscal actualizados correctamente.'
     );
   }
 
@@ -1001,21 +1122,246 @@ export function ConfiguracionSection({
 
             {/* Horarios, Envíos y Reglas */}
             <div className="space-y-4 lg:col-span-7">
-              <div>
-                <label className="block text-xs font-medium text-slate-700">
-                  Horarios de atención
-                </label>
-                <div className="relative mt-1">
-                  <Clock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    disabled={!esDueno}
-                    value={horariosAsistente}
-                    onChange={(e) => setHorariosAsistente(e.target.value)}
-                    placeholder="Lunes a sábado de 10:00 a.m. a 8:00 p.m. Domingos de 11:00 a.m. a 5:00 p.m."
-                    className="w-full rounded-xl border border-slate-300 py-2 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
-                  />
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="text-brand-accent h-4 w-4" />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-slate-900">
+                          Horarios de atención por día
+                        </span>
+                        {!horariosPersonalizados && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            Predeterminado (guarda para personalizar)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        Controla el estado en vivo en tu tienda, respuestas de XIRE y disponibilidad en Agenda / Citas.
+                      </p>
+                    </div>
+                  </div>
                 </div>
+
+                {/* Botones rápidos */}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={!esDueno}
+                    onClick={() =>
+                      handleAplicarHorarioRapido([1, 2, 3, 4, 5])
+                    }
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    Aplicar Lunes a Viernes
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!esDueno}
+                    onClick={() =>
+                      handleAplicarHorarioRapido([1, 2, 3, 4, 5, 6])
+                    }
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    Aplicar Lunes a Sábado
+                  </button>
+                </div>
+
+                {/* Filas de los 7 días */}
+                <div className="mt-3 space-y-2">
+                  {DIAS_SEMANA_ORDEN.map((diaIdx) => {
+                    const config = horariosEstructurados.find(
+                      (h) => h.dia_semana === diaIdx
+                    ) ?? {
+                      dia_semana: diaIdx,
+                      abierto: diaIdx !== 0,
+                      apertura: '09:00',
+                      cierre: '19:00',
+                    };
+                    const apMin = hora24AMinutos(config.apertura) ?? 9 * 60;
+
+                    return (
+                      <div
+                        key={diaIdx}
+                        className={`flex flex-col gap-2 rounded-xl border px-3 py-2.5 transition sm:flex-row sm:items-center sm:justify-between ${
+                          config.abierto
+                            ? 'border-slate-200 bg-white'
+                            : 'border-slate-200/80 bg-slate-100/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-3 sm:min-w-[185px]">
+                          <span className="text-xs font-bold text-slate-800">
+                            {DIAS_SEMANA_LABELS[diaIdx]}
+                          </span>
+
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={config.abierto}
+                            disabled={!esDueno}
+                            onClick={() => handleToggleDiaHorario(diaIdx)}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                              config.abierto
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                : 'border-slate-300 bg-white text-slate-500'
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                config.abierto
+                                  ? 'bg-emerald-500'
+                                  : 'bg-slate-400'
+                              }`}
+                            />
+                            {config.abierto ? 'Abierto' : 'Cerrado'}
+                          </button>
+                        </div>
+
+                        {config.abierto ? (
+                          <div className="grid grid-cols-2 items-center gap-2 sm:flex sm:items-center">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-medium text-slate-400 sm:hidden">
+                                Abre:
+                              </span>
+                              <select
+                                aria-label={`Hora de apertura ${DIAS_SEMANA_LABELS[diaIdx]}`}
+                                disabled={!esDueno}
+                                value={config.apertura}
+                                onChange={(e) =>
+                                  handleChangeHoraDia(
+                                    diaIdx,
+                                    'apertura',
+                                    e.target.value
+                                  )
+                                }
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-sky-500 disabled:bg-slate-100 disabled:text-slate-400 sm:w-32"
+                              >
+                                {OPCIONES_HORA_30_MIN.filter(
+                                  (opt) => opt.minutes < MAX_HORA_MINUTOS
+                                ).map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <span className="hidden text-xs text-slate-400 sm:inline">
+                              a
+                            </span>
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[10px] font-medium text-slate-400 sm:hidden">
+                                Cierra:
+                              </span>
+                              <select
+                                aria-label={`Hora de cierre ${DIAS_SEMANA_LABELS[diaIdx]}`}
+                                disabled={!esDueno}
+                                value={config.cierre}
+                                onChange={(e) =>
+                                  handleChangeHoraDia(
+                                    diaIdx,
+                                    'cierre',
+                                    e.target.value
+                                  )
+                                }
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-sky-500 disabled:bg-slate-100 disabled:text-slate-400 sm:w-32"
+                              >
+                                {OPCIONES_HORA_30_MIN.filter(
+                                  (opt) => opt.minutes > apMin
+                                ).map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-1 items-center justify-end gap-2">
+                            <span className="text-xs font-medium italic text-slate-400">
+                              Cerrado todo el día
+                            </span>
+                            <select
+                              aria-label={`Hora de apertura ${DIAS_SEMANA_LABELS[diaIdx]} (deshabilitado)`}
+                              disabled
+                              value={config.apertura}
+                              className="hidden w-28 rounded-lg border border-slate-200 bg-slate-100 px-2 py-1 text-xs text-slate-400 sm:block"
+                            >
+                              {OPCIONES_HORA_30_MIN.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label={`Hora de cierre ${DIAS_SEMANA_LABELS[diaIdx]} (deshabilitado)`}
+                              disabled
+                              value={config.cierre}
+                              className="hidden w-28 rounded-lg border border-slate-200 bg-slate-100 px-2 py-1 text-xs text-slate-400 sm:block"
+                            >
+                              {OPCIONES_HORA_30_MIN.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Resumen generado automáticamente */}
+                <div className="mt-3 rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] text-slate-600">
+                  <span className="font-semibold text-slate-800">
+                    Resumen automático:{' '}
+                  </span>
+                  <span>{resumenHorariosGenerado}</span>
+                </div>
+              </div>
+
+              {/* Switch de Módulo Agenda / Citas */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex items-start gap-2.5">
+                  <CalendarDays className="text-brand-accent mt-0.5 h-4 w-4 shrink-0" />
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">
+                      Módulo de Agenda / Citas
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Habilita la gestión de citas en tu panel y reservas en línea dentro de tu horario configurado.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={agendaCitasActivo}
+                  disabled={!esDueno}
+                  onClick={() => setAgendaCitasActivo((prev) => !prev)}
+                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                    agendaCitasActivo
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                      agendaCitasActivo ? 'bg-emerald-600' : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                        agendaCitasActivo ? 'translate-x-3.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
+                  <span>{agendaCitasActivo ? 'Activo' : 'Desactivado'}</span>
+                </button>
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">

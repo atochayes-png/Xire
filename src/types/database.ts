@@ -62,15 +62,38 @@ export interface CatalogoVisualItem {
 
 export type TonoAsistente = 'elegante' | 'amigable' | 'directo';
 
+/**
+ * Día de la semana alineado con `Date.prototype.getDay()`:
+ * 0 = Domingo, 1 = Lunes, 2 = Martes, 3 = Miércoles, 4 = Jueves, 5 = Viernes, 6 = Sábado.
+ */
+export type HorarioDiaSemana = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+
+export interface HorarioDiaConfig {
+  dia_semana: HorarioDiaSemana;
+  abierto: boolean;
+  apertura: string;
+  cierre: string;
+}
+
 export interface EntrenamientoAsistente {
   activo: boolean;
   nombre_asistente: string;
   tono: TonoAsistente;
   horarios: string;
+  horarios_estructurados?: HorarioDiaConfig[];
   tiene_envio: boolean;
   detalles_envio: string;
   reglas_negocio: string;
 }
+
+export interface BloquesActivosEmpresa {
+  plan?: string;
+  agenda_citas?: boolean;
+}
+
+export type EstadoCita = 'pendiente' | 'confirmada' | 'completada' | 'cancelada';
+
+export type OrigenCita = 'panel' | 'tienda_publica';
 
 export interface IdentidadVisualEmpresa {
   logo_url?: string;
@@ -371,6 +394,82 @@ export interface Database {
           },
         ];
       };
+      citas: {
+        Row: {
+          id: string;
+          empresa_id: string;
+          folio: string;
+          fecha: string;
+          hora: string;
+          cliente_nombre: string;
+          cliente_celular: string;
+          servicio_id: string | null;
+          servicio_nombre: string | null;
+          estado: EstadoCita;
+          notas: string | null;
+          origen: OrigenCita;
+          creado_por: string | null;
+          created_at: string;
+          updated_at?: string;
+        };
+        Insert: {
+          id?: string;
+          empresa_id: string;
+          folio: string;
+          fecha: string;
+          hora: string;
+          cliente_nombre: string;
+          cliente_celular: string;
+          servicio_id?: string | null;
+          servicio_nombre?: string | null;
+          estado?: EstadoCita;
+          notas?: string | null;
+          origen?: OrigenCita;
+          creado_por?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          empresa_id?: string;
+          folio?: string;
+          fecha?: string;
+          hora?: string;
+          cliente_nombre?: string;
+          cliente_celular?: string;
+          servicio_id?: string | null;
+          servicio_nombre?: string | null;
+          estado?: EstadoCita;
+          notas?: string | null;
+          origen?: OrigenCita;
+          creado_por?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'citas_empresa_id_fkey';
+            columns: ['empresa_id'];
+            isOneToOne: false;
+            referencedRelation: 'empresas';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'citas_servicio_id_fkey';
+            columns: ['servicio_id'];
+            isOneToOne: false;
+            referencedRelation: 'catalogo_items';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'citas_creado_por_fkey';
+            columns: ['creado_por'];
+            isOneToOne: false;
+            referencedRelation: 'perfiles_usuarios';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -405,6 +504,15 @@ export interface Database {
           password_temporal: string;
         };
       };
+      get_horas_ocupadas_publicas: {
+        Args: {
+          p_empresa_id: string;
+          p_fecha: string;
+        };
+        Returns: {
+          hora: string;
+        }[];
+      };
     };
     Enums: {
       rol_usuario: RolUsuario;
@@ -422,3 +530,6 @@ export type CatalogoItem = Database['public']['Tables']['catalogo_items']['Row']
 export type Orden = Database['public']['Tables']['ordenes']['Row'];
 export type MovimientoFinanciero =
   Database['public']['Tables']['movimientos_financieros']['Row'];
+export type Cita = Database['public']['Tables']['citas']['Row'];
+export type CitaInsert = Database['public']['Tables']['citas']['Insert'];
+export type CitaUpdate = Database['public']['Tables']['citas']['Update'];

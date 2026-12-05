@@ -1,7 +1,9 @@
 import type { CSSProperties } from 'react';
 import { leerJsonObjeto } from '@/lib/format';
+import { parseHorariosEstructuradosRaw } from '@/lib/horarios';
 import { supabase } from '@/lib/supabase';
 import type {
+  BloquesActivosEmpresa,
   CatalogoVisualItem,
   CatalogoVisualTipo,
   EntrenamientoAsistente,
@@ -237,6 +239,9 @@ export function parseEntrenamientoAsistente(
     nombre_asistente: nombreRaw || DEFAULT_ASISTENTE_NOMBRE,
     tono,
     horarios: typeof rec.horarios === 'string' ? rec.horarios.trim() : '',
+    horarios_estructurados: parseHorariosEstructuradosRaw(
+      rec.horarios_estructurados
+    ),
     tiene_envio: parseBooleanSafe(
       rec.tiene_envio,
       DEFAULT_ENTRENAMIENTO_ASISTENTE.tiene_envio
@@ -246,6 +251,33 @@ export function parseEntrenamientoAsistente(
     reglas_negocio:
       typeof rec.reglas_negocio === 'string' ? rec.reglas_negocio.trim() : '',
   };
+}
+
+export function parseBloquesActivos(
+  raw: Json | null | undefined
+): BloquesActivosEmpresa {
+  const rawObj = parseJsonObjectRaw(raw);
+  const plan = typeof rawObj.plan === 'string' ? rawObj.plan.trim() : undefined;
+  const rawAgenda =
+    rawObj.agenda_citas ?? rawObj.agenda ?? rawObj.citas ?? false;
+  return {
+    plan,
+    agenda_citas: parseBooleanSafe(rawAgenda, false),
+  };
+}
+
+export function mergeBloquesActivos(
+  existingRaw: Json | null | undefined,
+  patch: Record<string, Json | undefined>
+): Json {
+  const base = parseJsonObjectRaw(existingRaw);
+  const next: Record<string, Json | undefined> = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) {
+      next[key] = value;
+    }
+  }
+  return next as Json;
 }
 
 export function buildLocationMapsHref(

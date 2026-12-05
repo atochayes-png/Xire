@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   Building2,
+  CalendarDays,
   Check,
   CheckCircle2,
   Copy,
@@ -20,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
+import { mergeBloquesActivos, parseBloquesActivos } from '@/lib/branding';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type { Empresa, Json } from '@/types/database';
@@ -97,6 +99,7 @@ export function MasterPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [togglingAgendaId, setTogglingAgendaId] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -108,6 +111,7 @@ export function MasterPage() {
   const [giro, setGiro] = useState<string>(GIROS_NEGOCIO[0]);
   const [rfc, setRfc] = useState('');
   const [plan, setPlan] = useState<string>(PLANES_DISPONIBLES[0]);
+  const [incluirAgenda, setIncluirAgenda] = useState(false);
 
   const [nombreDueno, setNombreDueno] = useState('');
   const [celularDueno, setCelularDueno] = useState('');
@@ -209,6 +213,7 @@ export function MasterPage() {
     setGiro(GIROS_NEGOCIO[0]);
     setRfc('');
     setPlan(PLANES_DISPONIBLES[0]);
+    setIncluirAgenda(false);
     setNombreDueno('');
     setCelularDueno('');
     setPasswordTemporal(generarPasswordTemporal());
@@ -308,7 +313,7 @@ export function MasterPage() {
     }
 
     const datosFiscales: Json = cleanRfc ? { rfc: cleanRfc } : {};
-    const bloquesActivos: Json = { plan };
+    const bloquesActivos: Json = { plan, agenda_citas: incluirAgenda };
 
     const { error: rpcError } = await supabase.rpc('crear_empresa_con_dueno', {
       p_nombre_empresa: cleanNombre,
@@ -360,6 +365,36 @@ export function MasterPage() {
     }
 
     setTogglingId(null);
+  }
+
+  async function handleToggleAgenda(empresa: Empresa) {
+    setTogglingAgendaId(empresa.id);
+    setErrorMsg(null);
+
+    const actuales = parseBloquesActivos(empresa.bloques_activos);
+    const nextAgenda = !actuales.agenda_citas;
+    const nextBloques = mergeBloquesActivos(empresa.bloques_activos, {
+      agenda_citas: nextAgenda,
+    });
+
+    const { error } = await supabase
+      .from('empresas')
+      .update({ bloques_activos: nextBloques })
+      .eq('id', empresa.id);
+
+    if (error) {
+      setErrorMsg(`Error al actualizar bloque Agenda / Citas: ${error.message}`);
+    } else {
+      setEmpresas((prev) =>
+        prev.map((item) =>
+          item.id === empresa.id
+            ? { ...item, bloques_activos: nextBloques }
+            : item
+        )
+      );
+    }
+
+    setTogglingAgendaId(null);
   }
 
   async function handleCopyPublicUrl(empresaSlug: string) {
@@ -513,6 +548,7 @@ export function MasterPage() {
                     <th className="px-5 py-3">Giro</th>
                     <th className="px-5 py-3">Slug público</th>
                     <th className="px-5 py-3">Dueño asignado</th>
+                    <th className="px-5 py-3">Agenda / Citas</th>
                     <th className="px-5 py-3">Estado</th>
                     <th className="px-5 py-3 text-right">Activar / Suspender</th>
                   </tr>
@@ -520,7 +556,9 @@ export function MasterPage() {
                 <tbody className="divide-y divide-slate-100">
                   {empresasFiltradas.map((empresa) => {
                     const dueno = duenosPorEmpresa[empresa.id];
-                    const planEmpresa = leerCampoJson(empresa.bloques_activos, 'plan');
+                    const bloques = parseBloquesActivos(empresa.bloques_activos);
+                    const planEmpresa = bloques.plan ?? leerCampoJson(empresa.bloques_activos, 'plan');
+                    const agendaActiva = Boolean(bloques.agenda_citas);
                     const rfcEmpresa = leerCampoJson(empresa.datos_fiscales, 'rfc');
 
                     return (
@@ -587,6 +625,29 @@ export function MasterPage() {
                               Sin dueño asignado
                             </span>
                           )}
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={agendaActiva}
+                            disabled={togglingAgendaId === empresa.id}
+                            onClick={() => void handleToggleAgenda(empresa)}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition disabled:opacity-60 ${
+                              agendaActiva
+                                ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                            }`}
+                          >
+                            <CalendarDays className="h-3.5 w-3.5" />
+                            <span>
+                              {togglingAgendaId === empresa.id
+                                ? 'Guardando...'
+                                : agendaActiva
+                                  ? 'Activa'
+                                  : 'Inactiva'}
+                            </span>
+                          </button>
                         </td>
                         <td className="px-5 py-3.5">
                           {empresa.activa ? (
@@ -877,6 +938,26 @@ export function MasterPage() {
                       className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono text-sm uppercase text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
                     />
                   </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <CalendarDays className="h-4 w-4 text-indigo-600" />
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800">
+                          Activar bloque Agenda / Citas
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Permite gestionar citas y reservas públicas según sus horarios.
+                        </p>
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={incluirAgenda}
+                      onChange={(e) => setIncluirAgenda(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                  </label>
                 </div>
 
                 <div className="space-y-3.5 rounded-xl border border-slate-200 bg-slate-50/60 p-4">

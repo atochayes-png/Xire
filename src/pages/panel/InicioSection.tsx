@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
+  CalendarDays,
   Check,
   Clock,
   Copy,
@@ -12,6 +13,7 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
+import { parseBloquesActivos } from '@/lib/branding';
 import { esHoyLocal, formatearFechaHora, formatearMonedaMXN } from '@/lib/format';
 import type {
   Empresa,
@@ -106,6 +108,9 @@ export function InicioSection({
     perfil.rol === 'dueno' ||
     perfil.rol === 'admin' ||
     perfil.rol === 'contador';
+  const agendaActiva = Boolean(
+    parseBloquesActivos(empresa.bloques_activos).agenda_citas
+  );
 
   return (
     <div className="space-y-6">
@@ -129,6 +134,16 @@ export function InicioSection({
             <Plus className="h-4 w-4" />
             Nueva orden / POS
           </button>
+          {agendaActiva && (
+            <button
+              type="button"
+              onClick={() => onNavigate('agenda')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              <CalendarDays className="text-brand-accent h-4 w-4" />
+              Agenda / Citas
+            </button>
+          )}
           {puedeVerFinanzas && (
             <button
               type="button"

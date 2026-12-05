@@ -3,6 +3,7 @@ import type { RolUsuario } from '@/types/database';
 export type PanelSectionId =
   | 'inicio'
   | 'ordenes'
+  | 'agenda'
   | 'catalogo'
   | 'finanzas'
   | 'equipo'
@@ -13,6 +14,7 @@ export interface PanelNavItem {
   label: string;
   shortLabel: string;
   allowedRoles: RolUsuario[];
+  requiresAgenda?: boolean;
 }
 
 export const PANEL_NAV_ITEMS: PanelNavItem[] = [
@@ -27,6 +29,13 @@ export const PANEL_NAV_ITEMS: PanelNavItem[] = [
     label: 'Órdenes y POS',
     shortLabel: 'Órdenes',
     allowedRoles: ['dueno', 'admin', 'operativo', 'contador'],
+  },
+  {
+    id: 'agenda',
+    label: 'Agenda / Citas',
+    shortLabel: 'Agenda',
+    allowedRoles: ['dueno', 'admin', 'operativo', 'contador'],
+    requiresAgenda: true,
   },
   {
     id: 'catalogo',

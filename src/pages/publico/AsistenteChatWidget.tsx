@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Bot,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -28,6 +29,7 @@ import {
   type DatosCobroParsed,
   type IdentidadVisualParsed,
 } from '@/lib/branding';
+import { obtenerEstadoHorarioEnVivo } from '@/lib/horarios';
 import type { CatalogoItem, CatalogoVisualTipo } from '@/types/database';
 
 interface AsistenteChatWidgetProps {
@@ -87,8 +89,25 @@ export function AsistenteChatWidget({
   const [inputText, setInputText] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [copiedClabeMsgId, setCopiedClabeMsgId] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const lastEmpresaIdRef = useRef<string>('');
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const horarioEnVivoHeader = useMemo(
+    () =>
+      obtenerEstadoHorarioEnVivo(
+        entrenamiento.horarios_estructurados,
+        new Date(nowTick)
+      ),
+    [entrenamiento.horarios_estructurados, nowTick]
+  );
+
+  const hoyDiaSemana = new Date(nowTick).getDay();
 
   const saludoInicial = useMemo(
     () =>
@@ -253,8 +272,9 @@ export function AsistenteChatWidget({
                 <p className="truncate text-sm font-bold leading-tight">
                   {nombreAsistente}
                 </p>
-                <p className="truncate text-[11px] opacity-80">
-                  Asistente de {empresaNombre}
+                <p className="truncate text-[11px] opacity-85">
+                  {horarioEnVivoHeader.emoji} {horarioEnVivoHeader.etiquetaEstado} ·{' '}
+                  {horarioEnVivoHeader.detalleEstado}
                 </p>
               </div>
             </div>
@@ -294,6 +314,52 @@ export function AsistenteChatWidget({
                       }`}
                     >
                       <p className="whitespace-pre-line">{msg.text}</p>
+
+                      {/* Tarjeta de Horarios en Vivo y Desglose por Día */}
+                      {msg.reply?.horarioEnVivo && (
+                        <div className="mt-2.5 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px]">
+                          <div
+                            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-bold ${
+                              msg.reply.horarioEnVivo.abiertoAhora
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                            }`}
+                          >
+                            <Clock className="h-3.5 w-3.5 shrink-0" />
+                            <span>{msg.reply.horarioEnVivo.mensajeCorto}</span>
+                          </div>
+
+                          <ul className="space-y-1">
+                            {msg.reply.horarioEnVivo.desgloseDias.map((d) => {
+                              const esHoy = d.dia_semana === hoyDiaSemana;
+                              return (
+                                <li
+                                  key={d.dia_semana}
+                                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 ${
+                                    esHoy
+                                      ? 'bg-white font-bold text-slate-900 shadow-2xs'
+                                      : 'text-slate-600'
+                                  }`}
+                                >
+                                  <span>
+                                    {d.nombre}
+                                    {esHoy ? ' (Hoy)' : ''}
+                                  </span>
+                                  <span
+                                    className={
+                                      d.abierto
+                                        ? 'text-slate-800'
+                                        : 'italic text-slate-400'
+                                    }
+                                  >
+                                    {d.textoHorario}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
 
                       {/* Tarjeta Google Maps */}
                       {msg.reply?.mapsLink && (

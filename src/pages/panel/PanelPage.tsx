@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  CalendarDays,
   ExternalLink,
   LayoutDashboard,
   Loader2,
@@ -16,16 +17,22 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { getBrandCssVars, parseIdentidadVisual } from '@/lib/branding';
+import {
+  getBrandCssVars,
+  parseBloquesActivos,
+  parseIdentidadVisual,
+} from '@/lib/branding';
 import { formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type {
   CatalogoItem,
+  Cita,
   Empresa,
   MovimientoFinanciero,
   Orden,
   PerfilUsuario,
 } from '@/types/database';
+import { AgendaSection } from './AgendaSection';
 import { CatalogoSection } from './CatalogoSection';
 import { ConfiguracionSection } from './ConfiguracionSection';
 import { EquipoSection } from './EquipoSection';
@@ -42,6 +49,7 @@ import {
 const SECTION_ICONS: Record<PanelSectionId, typeof LayoutDashboard> = {
   inicio: LayoutDashboard,
   ordenes: ShoppingBag,
+  agenda: CalendarDays,
   catalogo: Package,
   finanzas: Wallet,
   equipo: Users,
@@ -58,6 +66,8 @@ export function PanelPage() {
   const [empresa, setEmpresa] = useState<Empresa | null>(null);
   const [catalogo, setCatalogo] = useState<CatalogoItem[]>([]);
   const [ordenes, setOrdenes] = useState<Orden[]>([]);
+  const [citas, setCitas] = useState<Cita[]>([]);
+  const [citasTableMissing, setCitasTableMissing] = useState(false);
   const [movimientos, setMovimientos] = useState<MovimientoFinanciero[]>([]);
   const [equipo, setEquipo] = useState<PerfilUsuario[]>([]);
 
@@ -67,12 +77,20 @@ export function PanelPage() {
 
   const empresaId = perfil?.empresa_id ?? null;
 
+  const bloquesActivos = useMemo(
+    () => parseBloquesActivos(empresa?.bloques_activos),
+    [empresa?.bloques_activos]
+  );
+  const agendaCitasActivo = Boolean(bloquesActivos.agenda_citas);
+
   const navItems = useMemo(() => {
     if (!perfil) return [];
-    return PANEL_NAV_ITEMS.filter((item) =>
-      item.allowedRoles.includes(perfil.rol)
+    return PANEL_NAV_ITEMS.filter(
+      (item) =>
+        item.allowedRoles.includes(perfil.rol) &&
+        (!item.requiresAgenda || agendaCitasActivo)
     );
-  }, [perfil]);
+  }, [agendaCitasActivo, perfil]);
 
   const identidad = useMemo(
     () => parseIdentidadVisual(empresa?.identidad_visual),
@@ -84,8 +102,12 @@ export function PanelPage() {
   useEffect(() => {
     if (perfil && !canAccessSection(perfil.rol, activeSection)) {
       setActiveSection('inicio');
+      return;
     }
-  }, [activeSection, perfil]);
+    if (activeSection === 'agenda' && empresa && !agendaCitasActivo) {
+      setActiveSection('inicio');
+    }
+  }, [activeSection, agendaCitasActivo, empresa, perfil]);
 
   useEffect(() => {
     setLogoLoadError(false);
@@ -105,34 +127,46 @@ export function PanelPage() {
       }
       setErrorMsg(null);
 
-      const [empresaRes, catalogoRes, ordenesRes, movimientosRes, equipoRes] =
-        await Promise.all([
-          supabase
-            .from('empresas')
-            .select('*')
-            .eq('id', empresaId)
-            .single(),
-          supabase
-            .from('catalogo_items')
-            .select('*')
-            .eq('empresa_id', empresaId)
-            .order('nombre', { ascending: true }),
-          supabase
-            .from('ordenes')
-            .select('*')
-            .eq('empresa_id', empresaId)
-            .order('created_at', { ascending: false }),
-          supabase
-            .from('movimientos_financieros')
-            .select('*')
-            .eq('empresa_id', empresaId)
-            .order('created_at', { ascending: false }),
-          supabase
-            .from('perfiles_usuarios')
-            .select('*')
-            .eq('empresa_id', empresaId)
-            .order('created_at', { ascending: true }),
-        ]);
+      const [
+        empresaRes,
+        catalogoRes,
+        ordenesRes,
+        movimientosRes,
+        equipoRes,
+        citasRes,
+      ] = await Promise.all([
+        supabase
+          .from('empresas')
+          .select('*')
+          .eq('id', empresaId)
+          .single(),
+        supabase
+          .from('catalogo_items')
+          .select('*')
+          .eq('empresa_id', empresaId)
+          .order('nombre', { ascending: true }),
+        supabase
+          .from('ordenes')
+          .select('*')
+          .eq('empresa_id', empresaId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('movimientos_financieros')
+          .select('*')
+          .eq('empresa_id', empresaId)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('perfiles_usuarios')
+          .select('*')
+          .eq('empresa_id', empresaId)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('citas')
+          .select('*')
+          .eq('empresa_id', empresaId)
+          .order('fecha', { ascending: true })
+          .order('hora', { ascending: true }),
+      ]);
 
       const errors: string[] = [];
 
@@ -162,6 +196,23 @@ export function PanelPage() {
 
       if (!equipoRes.error) {
         setEquipo(equipoRes.data ?? []);
+      }
+
+      if (citasRes.error) {
+        const msg = citasRes.error.message.toLowerCase();
+        if (
+          msg.includes('does not exist') ||
+          msg.includes('schema cache') ||
+          msg.includes('citas')
+        ) {
+          setCitasTableMissing(true);
+          setCitas([]);
+        } else {
+          errors.push(`Agenda: ${citasRes.error.message}`);
+        }
+      } else {
+        setCitasTableMissing(false);
+        setCitas(citasRes.data ?? []);
       }
 
       if (errors.length > 0) {
@@ -526,6 +577,18 @@ export function PanelPage() {
             />
           )}
 
+          {empresa && activeSection === 'agenda' && agendaCitasActivo && (
+            <AgendaSection
+              empresaId={empresaId}
+              empresa={empresa}
+              perfil={perfil}
+              catalogo={catalogo}
+              citas={citas}
+              citasTableMissing={citasTableMissing}
+              onRefreshData={() => loadPanelData(true)}
+            />
+          )}
+
           {activeSection === 'catalogo' && (
             <CatalogoSection
               empresaId={empresaId}
@@ -598,7 +661,9 @@ export function PanelPage() {
             type="button"
             onClick={() => setDrawerOpen(true)}
             className={`flex flex-col items-center justify-center gap-0.5 border-t-2 py-2 text-[11px] font-medium ${
-              activeSection === 'equipo' || activeSection === 'configuracion'
+              activeSection === 'equipo' ||
+              activeSection === 'configuracion' ||
+              activeSection === 'finanzas'
                 ? 'border-brand-accent text-brand-accent font-semibold'
                 : 'border-transparent text-slate-500'
             }`}

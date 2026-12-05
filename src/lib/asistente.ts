@@ -6,6 +6,10 @@ import {
 } from '@/lib/branding';
 import { getPrecioYVariantesItem } from '@/lib/catalogo';
 import { formatearMonedaMXN } from '@/lib/format';
+import {
+  obtenerEstadoHorarioEnVivo,
+  type EstadoHorarioEnVivo,
+} from '@/lib/horarios';
 import type {
   CatalogoItem,
   CatalogoVisualItem,
@@ -49,6 +53,7 @@ export interface AsistenteProductoMatch {
 
 export interface AsistenteReply {
   text: string;
+  horarioEnVivo?: EstadoHorarioEnVivo;
   mapsLink?: { url: string; label: string };
   catalogos?: CatalogoVisualItem[];
   productos?: AsistenteProductoMatch[];
@@ -312,28 +317,17 @@ function tonoText(
 }
 
 function buildHorariosReply(ctx: AsistenteContext): AsistenteReply {
-  const { horarios, tono } = ctx.identidad.entrenamiento_asistente;
-  if (horarios) {
-    return {
-      text: `${tonoText(tono, {
-        elegante: 'Con mucho gusto le comparto nuestros horarios de atención:',
-        amigable: '¡Claro! Estos son nuestros horarios de atención:',
-        directo: 'Horarios de atención:',
-      })}\n\n🕒 ${horarios}`,
-    };
-  }
+  const { horarios_estructurados, tono } = ctx.identidad.entrenamiento_asistente;
+  const horarioEnVivo = obtenerEstadoHorarioEnVivo(horarios_estructurados);
+  const intro = tonoText(tono, {
+    elegante: 'Con mucho gusto le comparto nuestros horarios de atención:',
+    amigable: '¡Claro! Aquí tienes nuestro estado actual y horarios de atención:',
+    directo: 'Estado actual y horarios de atención:',
+  });
 
   return {
-    text: tonoText(tono, {
-      elegante:
-        'Por el momento no tenemos un horario publicado en esta sección. Le invitamos a confirmarlo directamente por WhatsApp.',
-      amigable:
-        'Aún no tenemos publicados nuestros horarios aquí, pero con gusto te los confirmamos al instante por WhatsApp.',
-      directo:
-        'Horarios no especificados aquí. Confírmalos directo por WhatsApp.',
-    }),
-    suggestWhatsApp: true,
-    whatsappContextHint: 'Consultar horarios de atención',
+    text: `${intro}\n\n${horarioEnVivo.mensajeCorto}`,
+    horarioEnVivo,
   };
 }
 
