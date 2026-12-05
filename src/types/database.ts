@@ -60,14 +60,28 @@ export interface CatalogoVisualItem {
   tipo: CatalogoVisualTipo;
 }
 
+export type TonoAsistente = 'elegante' | 'amigable' | 'directo';
+
+export interface EntrenamientoAsistente {
+  activo: boolean;
+  nombre_asistente: string;
+  tono: TonoAsistente;
+  horarios: string;
+  tiene_envio: boolean;
+  detalles_envio: string;
+  reglas_negocio: string;
+}
+
 export interface IdentidadVisualEmpresa {
   logo_url?: string;
   color_primario?: string;
   color_acento?: string;
   whatsapp?: string;
   ubicacion?: string;
+  maps_url?: string;
   mensaje_bienvenida?: string;
   catalogos_visuales?: CatalogoVisualItem[];
+  entrenamiento_asistente?: Partial<EntrenamientoAsistente>;
 }
 
 export interface Database {

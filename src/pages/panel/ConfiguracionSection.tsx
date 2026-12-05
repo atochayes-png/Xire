@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
+  Bot,
   Building2,
   CheckCircle2,
+  Clock,
   Image as ImageIcon,
   Landmark,
   Loader2,
@@ -14,9 +16,11 @@ import {
   Sparkles,
   Store,
   Trash2,
+  Truck,
   Upload,
 } from 'lucide-react';
 import {
+  DEFAULT_ASISTENTE_NOMBRE,
   DEFAULT_BRAND_ACCENT,
   DEFAULT_BRAND_PRIMARY,
   getContrastTextColor,
@@ -31,7 +35,12 @@ import {
 import { leerJsonObjeto } from '@/lib/format';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
-import type { Empresa, Json, PerfilUsuario } from '@/types/database';
+import type {
+  Empresa,
+  Json,
+  PerfilUsuario,
+  TonoAsistente,
+} from '@/types/database';
 
 interface ConfiguracionSectionProps {
   empresa: Empresa;
@@ -46,6 +55,28 @@ const REGIMENES_FISCALES_MX = [
   '625 - Actividades Empresariales con ingresos a través de Plataformas Tecnológicas',
   '621 - Incorporación Fiscal',
   'Otro',
+];
+
+const TONOS_ASISTENTE: {
+  id: TonoAsistente;
+  label: string;
+  desc: string;
+}[] = [
+  {
+    id: 'amigable',
+    label: 'Amigable',
+    desc: 'Cercano, cálido y con trato ameno.',
+  },
+  {
+    id: 'elegante',
+    label: 'Elegante',
+    desc: 'Cordial, formal y de trato distinguido.',
+  },
+  {
+    id: 'directo',
+    label: 'Directo',
+    desc: 'Claro, breve y al grano.',
+  },
 ];
 
 export function ConfiguracionSection({
@@ -76,6 +107,15 @@ export function ConfiguracionSection({
   const [razonSocial, setRazonSocial] = useState('');
   const [regimen, setRegimen] = useState('');
 
+  // Entrenamiento de Asistente XIRE
+  const [asistenteActivo, setAsistenteActivo] = useState(true);
+  const [nombreAsistente, setNombreAsistente] = useState(DEFAULT_ASISTENTE_NOMBRE);
+  const [tonoAsistente, setTonoAsistente] = useState<TonoAsistente>('amigable');
+  const [horariosAsistente, setHorariosAsistente] = useState('');
+  const [tieneEnvio, setTieneEnvio] = useState(false);
+  const [detallesEnvio, setDetallesEnvio] = useState('');
+  const [reglasNegocio, setReglasNegocio] = useState('');
+
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -102,6 +142,15 @@ export function ConfiguracionSection({
     setRfc(fiscales.rfc ?? '');
     setRazonSocial(fiscales.razon_social ?? '');
     setRegimen(fiscales.regimen ?? '');
+
+    const asistente = identidad.entrenamiento_asistente;
+    setAsistenteActivo(asistente.activo);
+    setNombreAsistente(asistente.nombre_asistente);
+    setTonoAsistente(asistente.tono);
+    setHorariosAsistente(asistente.horarios);
+    setTieneEnvio(asistente.tiene_envio);
+    setDetallesEnvio(asistente.detalles_envio);
+    setReglasNegocio(asistente.reglas_negocio);
   }, [empresa]);
 
   async function handleLogoChange(event: ChangeEvent<HTMLInputElement>) {
@@ -187,6 +236,8 @@ export function ConfiguracionSection({
 
     const cleanPrimary = normalizeHexColor(colorPrimario, DEFAULT_BRAND_PRIMARY);
     const cleanAccent = normalizeHexColor(colorAcento, DEFAULT_BRAND_ACCENT);
+    const cleanNombreAsistente =
+      nombreAsistente.trim() || DEFAULT_ASISTENTE_NOMBRE;
 
     const existingCobro = leerJsonObjeto(empresa.datos_cobro);
     const existingFiscales = leerJsonObjeto(empresa.datos_fiscales);
@@ -200,6 +251,15 @@ export function ConfiguracionSection({
         whatsapp: cleanWhatsapp,
         ubicacion: ubicacion.trim(),
         mensaje_bienvenida: mensajeBienvenida.trim(),
+        entrenamiento_asistente: {
+          activo: asistenteActivo,
+          nombre_asistente: cleanNombreAsistente,
+          tono: tonoAsistente,
+          horarios: horariosAsistente.trim(),
+          tiene_envio: tieneEnvio,
+          detalles_envio: detallesEnvio.trim(),
+          reglas_negocio: reglasNegocio.trim(),
+        },
       }
     );
 
@@ -237,10 +297,11 @@ export function ConfiguracionSection({
     setColorPrimario(cleanPrimary);
     setColorAcento(cleanAccent);
     setWhatsapp(cleanWhatsapp);
+    setNombreAsistente(cleanNombreAsistente);
     await onRefreshData();
     setSaving(false);
     setSuccessMsg(
-      'Identidad visual, datos de cobro e información fiscal actualizados correctamente.'
+      'Configuración, asistente virtual, datos de cobro e información fiscal actualizados correctamente.'
     );
   }
 
@@ -754,6 +815,205 @@ export function ConfiguracionSection({
           </div>
         </section>
 
+        {/* Entrenamiento de Asistente XIRE */}
+        <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Bot className="text-brand-accent h-4 w-4" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Entrenamiento de Asistente XIRE
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Configura la operación diaria de tu chat inteligente en la tienda pública. Usa automáticamente tu catálogo, ubicación, WhatsApp y datos de cobro.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={asistenteActivo}
+              disabled={!esDueno}
+              onClick={() => setAsistenteActivo((prev) => !prev)}
+              className={`inline-flex items-center gap-2.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                asistenteActivo
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-slate-200 bg-slate-100 text-slate-600'
+              }`}
+            >
+              <span
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  asistenteActivo ? 'bg-emerald-600' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                    asistenteActivo ? 'translate-x-4.5' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+              <span>{asistenteActivo ? 'Chat activo en tienda' : 'Chat apagado'}</span>
+            </button>
+          </div>
+
+          <div className="grid gap-5 lg:grid-cols-12">
+            {/* Nombre y Tono */}
+            <div className="space-y-4 lg:col-span-5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Nombre del asistente
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  disabled={!esDueno}
+                  value={nombreAsistente}
+                  onChange={(e) => setNombreAsistente(e.target.value)}
+                  placeholder="Ej. Xire o Lupita"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  En tu tienda se mostrará como{' '}
+                  <strong className="text-slate-700">
+                    “Pregúntale a {nombreAsistente.trim() || DEFAULT_ASISTENTE_NOMBRE}”
+                  </strong>
+                  .
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Tono de atención
+                </label>
+                <div className="mt-1.5 grid gap-2">
+                  {TONOS_ASISTENTE.map((opcion) => {
+                    const selected = tonoAsistente === opcion.id;
+                    return (
+                      <button
+                        key={opcion.id}
+                        type="button"
+                        disabled={!esDueno}
+                        onClick={() => setTonoAsistente(opcion.id)}
+                        className={`flex items-start justify-between rounded-xl border px-3.5 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                          selected
+                            ? 'border-slate-900 bg-slate-900/5 ring-1 ring-slate-900/15'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div>
+                          <p className="text-xs font-bold text-slate-900">
+                            {opcion.label}
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {opcion.desc}
+                          </p>
+                        </div>
+                        <span
+                          className={`mt-0.5 h-4 w-4 shrink-0 rounded-full border-2 ${
+                            selected
+                              ? 'border-slate-900 bg-slate-900'
+                              : 'border-slate-300 bg-white'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Horarios, Envíos y Reglas */}
+            <div className="space-y-4 lg:col-span-7">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Horarios de atención
+                </label>
+                <div className="relative mt-1">
+                  <Clock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    disabled={!esDueno}
+                    value={horariosAsistente}
+                    onChange={(e) => setHorariosAsistente(e.target.value)}
+                    placeholder="Lunes a sábado de 10:00 a.m. a 8:00 p.m. Domingos de 11:00 a.m. a 5:00 p.m."
+                    className="w-full rounded-xl border border-slate-300 py-2 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Truck className="text-brand-accent h-4 w-4" />
+                    <span className="text-xs font-semibold text-slate-800">
+                      ¿Cuentas con envío o entrega a domicilio?
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={tieneEnvio}
+                    disabled={!esDueno}
+                    onClick={() => setTieneEnvio((prev) => !prev)}
+                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                      tieneEnvio
+                        ? 'border-sky-200 bg-sky-50 text-sky-800'
+                        : 'border-slate-200 bg-white text-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                        tieneEnvio ? 'bg-sky-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                          tieneEnvio ? 'translate-x-3.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                    <span>{tieneEnvio ? 'Sí realizamos envíos' : 'Solo en tienda'}</span>
+                  </button>
+                </div>
+
+                <div className="mt-3">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Detalles de envío / entrega (zonas, costo, envío gratis, tiempos)
+                  </label>
+                  <textarea
+                    rows={2}
+                    disabled={!esDueno}
+                    value={detallesEnvio}
+                    onChange={(e) => setDetallesEnvio(e.target.value)}
+                    placeholder={
+                      tieneEnvio
+                        ? 'Ej. Envíos en zona centro y norte desde $35 MXN. Envío gratis en compras mayores a $499. Tiempo estimado: 45 min.'
+                        : 'Ej. Por ahora solo entregas en sucursal; pedidos listos en 20 min tras confirmar.'
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Reglas del negocio y preguntas frecuentes
+                </label>
+                <textarea
+                  rows={3}
+                  disabled={!esDueno}
+                  value={reglasNegocio}
+                  onChange={(e) => setReglasNegocio(e.target.value)}
+                  placeholder="Ej. Sí hacemos rellenos trayendo tu envase limpio. Pedidos urgentes se confirman por WhatsApp. Cambios únicamente con ticket dentro de 7 días."
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                />
+              </div>
+            </div>
+          </div>
+        </section>
+
         {esDueno && (
           <div className="flex justify-end lg:col-span-2">
             <button
@@ -769,7 +1029,7 @@ export function ConfiguracionSection({
               ) : (
                 <>
                   <Save className="h-4 w-4" />
-                  Guardar configuración
+                  Guardar cambios
                 </>
               )}
             </button>

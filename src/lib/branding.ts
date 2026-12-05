@@ -4,12 +4,25 @@ import { supabase } from '@/lib/supabase';
 import type {
   CatalogoVisualItem,
   CatalogoVisualTipo,
+  EntrenamientoAsistente,
   Json,
+  TonoAsistente,
 } from '@/types/database';
 
 export const XIRE_MEDIA_BUCKET = 'xire-media';
 export const DEFAULT_BRAND_PRIMARY = '#0f172a';
 export const DEFAULT_BRAND_ACCENT = '#2563eb';
+export const DEFAULT_ASISTENTE_NOMBRE = 'Xire';
+
+export const DEFAULT_ENTRENAMIENTO_ASISTENTE: EntrenamientoAsistente = {
+  activo: true,
+  nombre_asistente: DEFAULT_ASISTENTE_NOMBRE,
+  tono: 'amigable',
+  horarios: '',
+  tiene_envio: false,
+  detalles_envio: '',
+  reglas_negocio: '',
+};
 
 export interface IdentidadVisualParsed {
   logo_url: string;
@@ -17,8 +30,10 @@ export interface IdentidadVisualParsed {
   color_acento: string;
   whatsapp: string;
   ubicacion: string;
+  maps_url: string;
   mensaje_bienvenida: string;
   catalogos_visuales: CatalogoVisualItem[];
+  entrenamiento_asistente: EntrenamientoAsistente;
 }
 
 export const DEFAULT_IDENTIDAD_VISUAL: IdentidadVisualParsed = {
@@ -27,8 +42,10 @@ export const DEFAULT_IDENTIDAD_VISUAL: IdentidadVisualParsed = {
   color_acento: DEFAULT_BRAND_ACCENT,
   whatsapp: '',
   ubicacion: '',
+  maps_url: '',
   mensaje_bienvenida: '',
   catalogos_visuales: [],
+  entrenamiento_asistente: DEFAULT_ENTRENAMIENTO_ASISTENTE,
 };
 
 export interface DatosCobroParsed {
@@ -177,6 +194,76 @@ export function parseCatalogosVisuales(raw: unknown): CatalogoVisualItem[] {
   return result;
 }
 
+function parseBooleanSafe(value: unknown, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const clean = value.trim().toLowerCase();
+    if (clean === 'true') return true;
+    if (clean === 'false') return false;
+  }
+  return fallback;
+}
+
+export function parseEntrenamientoAsistente(
+  raw: unknown
+): EntrenamientoAsistente {
+  let source: unknown = raw;
+  if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (!trimmed) return { ...DEFAULT_ENTRENAMIENTO_ASISTENTE };
+    try {
+      source = JSON.parse(trimmed) as unknown;
+    } catch {
+      return { ...DEFAULT_ENTRENAMIENTO_ASISTENTE };
+    }
+  }
+
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    return { ...DEFAULT_ENTRENAMIENTO_ASISTENTE };
+  }
+
+  const rec = source as Record<string, unknown>;
+  const rawTono = typeof rec.tono === 'string' ? rec.tono.trim().toLowerCase() : '';
+  const tono: TonoAsistente =
+    rawTono === 'elegante' || rawTono === 'amigable' || rawTono === 'directo'
+      ? rawTono
+      : DEFAULT_ENTRENAMIENTO_ASISTENTE.tono;
+
+  const nombreRaw =
+    typeof rec.nombre_asistente === 'string' ? rec.nombre_asistente.trim() : '';
+
+  return {
+    activo: parseBooleanSafe(rec.activo, DEFAULT_ENTRENAMIENTO_ASISTENTE.activo),
+    nombre_asistente: nombreRaw || DEFAULT_ASISTENTE_NOMBRE,
+    tono,
+    horarios: typeof rec.horarios === 'string' ? rec.horarios.trim() : '',
+    tiene_envio: parseBooleanSafe(
+      rec.tiene_envio,
+      DEFAULT_ENTRENAMIENTO_ASISTENTE.tiene_envio
+    ),
+    detalles_envio:
+      typeof rec.detalles_envio === 'string' ? rec.detalles_envio.trim() : '',
+    reglas_negocio:
+      typeof rec.reglas_negocio === 'string' ? rec.reglas_negocio.trim() : '',
+  };
+}
+
+export function buildLocationMapsHref(
+  ubicacion: string,
+  mapsUrl?: string
+): string | null {
+  const cleanMaps = (mapsUrl ?? '').trim();
+  if (/^https?:\/\//i.test(cleanMaps)) {
+    return cleanMaps;
+  }
+  const cleanUbicacion = ubicacion.trim();
+  if (!cleanUbicacion) return null;
+  if (/^https?:\/\//i.test(cleanUbicacion)) {
+    return cleanUbicacion;
+  }
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanUbicacion)}`;
+}
+
 export function parseIdentidadVisual(
   raw: Json | null | undefined
 ): IdentidadVisualParsed {
@@ -188,8 +275,15 @@ export function parseIdentidadVisual(
     color_acento: normalizeHexColor(strObj.color_acento, DEFAULT_BRAND_ACCENT),
     whatsapp: String(strObj.whatsapp ?? '').replace(/\D/g, ''),
     ubicacion: String(strObj.ubicacion ?? '').trim(),
+    maps_url:
+      typeof rawObj.maps_url === 'string'
+        ? rawObj.maps_url.trim()
+        : String(strObj.maps_url ?? '').trim(),
     mensaje_bienvenida: String(strObj.mensaje_bienvenida ?? '').trim(),
     catalogos_visuales: parseCatalogosVisuales(rawObj.catalogos_visuales),
+    entrenamiento_asistente: parseEntrenamientoAsistente(
+      rawObj.entrenamiento_asistente
+    ),
   };
 }
 

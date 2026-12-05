@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
 import {
+  buildLocationMapsHref,
   getBrandCssVars,
   getContrastTextColor,
   hexToRgba,
@@ -34,6 +35,7 @@ import {
   parseIdentidadVisual,
 } from '@/lib/branding';
 import { getPrecioYVariantesItem } from '@/lib/catalogo';
+import { AsistenteChatWidget } from '@/pages/publico/AsistenteChatWidget';
 import {
   formatearMonedaMXN,
   generarFolioTicket,
@@ -91,12 +93,8 @@ function getTotalQtyInPublicoCart(
   return total;
 }
 
-function buildLocationHref(ubicacion: string): string {
-  const trimmed = ubicacion.trim();
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`;
+function buildLocationHref(ubicacion: string, mapsUrl?: string): string {
+  return buildLocationMapsHref(ubicacion, mapsUrl) ?? '#';
 }
 
 function buildCatalogoDownloadUrl(
@@ -645,16 +643,16 @@ export function PublicoPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {identidad.ubicacion && (
+              {(identidad.ubicacion || identidad.maps_url) && (
                 <a
-                  href={buildLocationHref(identidad.ubicacion)}
+                  href={buildLocationHref(identidad.ubicacion, identidad.maps_url)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-3.5 py-2 text-xs font-semibold backdrop-blur-xs transition hover:bg-white/25"
                 >
                   <MapPin className="h-3.5 w-3.5 shrink-0" />
                   <span className="max-w-[200px] truncate">
-                    {/^https?:\/\//i.test(identidad.ubicacion)
+                    {!identidad.ubicacion || /^https?:\/\//i.test(identidad.ubicacion)
                       ? 'Ver ubicación'
                       : identidad.ubicacion}
                   </span>
@@ -1590,6 +1588,17 @@ export function PublicoPage() {
           </div>
         </div>
       )}
+
+      {/* Widget de Chat Vivo "Asistente XIRE" */}
+      <AsistenteChatWidget
+        empresaId={empresa.id}
+        empresaNombre={empresa.nombre}
+        identidad={identidad}
+        datosCobro={datosCobro}
+        catalogo={catalogo}
+        hasStickyCartBar={totalUnidades > 0}
+        hiddenByModal={cartOpen}
+      />
     </div>
   );
 }
