@@ -32,29 +32,21 @@ export interface Database {
           id: string;
           nombre: string;
           slug: string;
-          rfc: string | null;
-          regimen_fiscal: string | null;
-          telefono: string | null;
-          direccion: string | null;
-          logo_url: string | null;
+          giro: string | null;
+          datos_fiscales: Json;
+          bloques_activos: Json;
           activa: boolean;
-          plan: string | null;
-          configuracion: Json;
-          created_at: string;
-          updated_at: string;
+          created_at?: string;
+          updated_at?: string;
         };
         Insert: {
           id?: string;
           nombre: string;
           slug: string;
-          rfc?: string | null;
-          regimen_fiscal?: string | null;
-          telefono?: string | null;
-          direccion?: string | null;
-          logo_url?: string | null;
+          giro?: string | null;
+          datos_fiscales?: Json;
+          bloques_activos?: Json;
           activa?: boolean;
-          plan?: string | null;
-          configuracion?: Json;
           created_at?: string;
           updated_at?: string;
         };
@@ -62,14 +54,10 @@ export interface Database {
           id?: string;
           nombre?: string;
           slug?: string;
-          rfc?: string | null;
-          regimen_fiscal?: string | null;
-          telefono?: string | null;
-          direccion?: string | null;
-          logo_url?: string | null;
+          giro?: string | null;
+          datos_fiscales?: Json;
+          bloques_activos?: Json;
           activa?: boolean;
-          plan?: string | null;
-          configuracion?: Json;
           created_at?: string;
           updated_at?: string;
         };
@@ -83,6 +71,7 @@ export interface Database {
           celular: string;
           rol: RolUsuario;
           debe_cambiar_password: boolean;
+          activo: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -93,6 +82,7 @@ export interface Database {
           celular: string;
           rol?: RolUsuario;
           debe_cambiar_password?: boolean;
+          activo?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -103,6 +93,7 @@ export interface Database {
           celular?: string;
           rol?: RolUsuario;
           debe_cambiar_password?: boolean;
+          activo?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -313,7 +304,25 @@ export interface Database {
       };
     };
     Views: Record<string, never>;
-    Functions: Record<string, never>;
+    Functions: {
+      crear_empresa_con_dueno: {
+        Args: {
+          p_nombre_empresa: string;
+          p_slug: string;
+          p_giro: string;
+          p_datos_fiscales: Json;
+          p_bloques_activos: Json;
+          p_nombre_dueno: string;
+          p_celular_dueno: string;
+          p_password_temporal: string;
+        };
+        Returns: {
+          empresa_id: string;
+          dueno_id: string;
+          slug: string;
+        };
+      };
+    };
     Enums: {
       rol_usuario: RolUsuario;
       tipo_catalogo_item: TipoCatalogoItem;

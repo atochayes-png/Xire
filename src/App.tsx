@@ -52,7 +52,7 @@ export function App() {
               </ProtectedRoute>
             }
           />
-          <Route path="/:slug" element={<PublicoPage />} />
+          <Route path="/negocio/:slug" element={<PublicoPage />} />
         </Routes>
       </BrowserRouter>
     </AuthProvider>

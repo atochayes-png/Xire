@@ -35,7 +35,7 @@ async function fetchPerfilUsuario(
 ): Promise<{ data: PerfilUsuario | null; error: string | null }> {
   const { data, error } = await supabase
     .from('perfiles_usuarios')
-    .select('id, empresa_id, nombre, celular, rol, debe_cambiar_password')
+    .select('id, empresa_id, nombre, celular, rol, debe_cambiar_password, activo')
     .eq('id', userId)
     .maybeSingle();
 
