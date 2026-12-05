@@ -70,7 +70,7 @@ interface ChatXireRequestBody {
   };
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
 
 async function readJsonBody(req: VercelRequest): Promise<ChatXireRequestBody> {
   if (req.body && typeof req.body === 'object') {
@@ -254,9 +254,17 @@ async function callGeminiApi(
   let lastError = 'No se pudo obtener respuesta de Gemini.';
 
   for (const model of GEMINI_MODELS) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 14_000);
+    const timeout = setTimeout(() => controller.abort(), 9_500);
+
+    const generationConfig: Record<string, unknown> = {
+      temperature: 0.45,
+      maxOutputTokens,
+    };
+    if (model === 'gemini-2.5-flash') {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
 
     try {
       const response = await fetch(endpoint, {
@@ -268,10 +276,7 @@ async function callGeminiApi(
             parts: [{ text: systemInstruction }],
           },
           contents,
-          generationConfig: {
-            temperature: 0.45,
-            maxOutputTokens,
-          },
+          generationConfig,
         }),
       });
 
@@ -279,6 +284,9 @@ async function callGeminiApi(
 
       if (!response.ok) {
         const errBody = await response.text().catch(() => '');
+        console.error(
+          `[chat-xire] Gemini HTTP error (${model}): status=${response.status} ${response.statusText} detail=${errBody.slice(0, 600)}`
+        );
         lastError = `Gemini (${model}) HTTP ${response.status}: ${errBody.slice(0, 200)}`;
         continue;
       }
@@ -300,11 +308,17 @@ async function callGeminiApi(
       if (text) {
         return { text, model };
       }
+      console.error(
+        `[chat-xire] Gemini (${model}) devolvió respuesta vacía:`,
+        JSON.stringify(data).slice(0, 400)
+      );
       lastError = `Gemini (${model}) devolvió una respuesta vacía.`;
     } catch (err) {
       clearTimeout(timeout);
-      lastError =
+      const errMsg =
         err instanceof Error ? err.message : 'Error de red llamando a Gemini.';
+      console.error(`[chat-xire] Error de red/timeout con Gemini (${model}):`, errMsg);
+      lastError = errMsg;
     }
   }
 
@@ -329,6 +343,7 @@ export default async function handler(
 
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
+    console.error('[chat-xire] process.env.GEMINI_API_KEY no está configurada.');
     sendJson(res, 503, {
       ok: false,
       fallback: true,
@@ -369,7 +384,7 @@ export default async function handler(
         apiKey,
         systemInstruction,
         [{ role: 'user', parts: [{ text: userPrompt }] }],
-        380
+        800
       );
 
       sendJson(res, 200, {
@@ -417,7 +432,7 @@ export default async function handler(
     }
 
     const systemInstruction = buildChatSystemInstruction(context);
-    const result = await callGeminiApi(apiKey, systemInstruction, contents, 450);
+    const result = await callGeminiApi(apiKey, systemInstruction, contents, 900);
 
     sendJson(res, 200, {
       ok: true,
@@ -428,6 +443,7 @@ export default async function handler(
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : 'Error consultando Gemini.';
+    console.error('[chat-xire] Error al procesar la petición:', msg);
     sendJson(res, 502, {
       ok: false,
       fallback: true,

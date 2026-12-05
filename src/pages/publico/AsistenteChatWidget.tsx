@@ -200,7 +200,7 @@ export function AsistenteChatWidget({
     let reply: AsistenteReply | null = null;
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 22_000);
 
     try {
       const response = await fetch('/api/chat-xire', {
@@ -224,6 +224,7 @@ export function AsistenteChatWidget({
       const data = (await response.json().catch(() => null)) as {
         ok?: boolean;
         reply?: string;
+        error?: string;
       } | null;
 
       if (
@@ -237,9 +238,17 @@ export function AsistenteChatWidget({
           text: data.reply.trim(),
           ...adjuntos,
         };
+      } else {
+        console.warn('[chat-xire] Respuesta de respaldo local activada:', {
+          status: response.status,
+          error: data?.error,
+        });
       }
-    } catch {
-      // Respaldo automático local sin costo
+    } catch (err) {
+      console.warn(
+        '[chat-xire] Error conectando con /api/chat-xire, usando respaldo local:',
+        err instanceof Error ? err.message : err
+      );
     } finally {
       window.clearTimeout(timeoutId);
     }

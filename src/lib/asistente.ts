@@ -234,6 +234,145 @@ function contieneFraseOToken(
   return false;
 }
 
+const PROMPT_LEAK_HEADER_RE =
+  /(?:^|[\n.!?]\s*)[A-ZÁÉÍÓÚÑ][A-ZÁÉÍÓÚÑ0-9\s_-]{3,}:/;
+
+const PROMPT_LEAK_PATTERNS: RegExp[] = [
+  /\beres\s+(?:xire|un|una|el|la)\b/,
+  /\beres\s+[a-z0-9]+\s*(?:,|el|la|un|una|asistente|asesor|asesora|experto|experta|vendedor|vendedora)\b/,
+  /\bsobre\s+nuestro\s+producto\b/,
+  /\breglas\s+maestras\b/,
+  /\b(?:instrucciones|tu\s+rol|tu\s+objetivo|tu\s+mision|actua\s+como|comportate\s+como)\b/,
+  /\b(?:nunca\s+inventes|no\s+inventes)\b/,
+  /\b(?:atiende|asesora|orienta)\s+a\s+los\s+clientes\b/,
+  /\bprompt\b/,
+];
+
+function contieneInstruccionesDePrompt(texto: string): boolean {
+  if (!texto.trim()) return false;
+  if (PROMPT_LEAK_HEADER_RE.test(texto)) return true;
+  const norm = normalizarTextoAsistente(texto);
+  return PROMPT_LEAK_PATTERNS.some((re) => re.test(norm));
+}
+
+const MAYOREO_KEYWORDS = [
+  'mayoreo',
+  'mayorista',
+  'al por mayor',
+  'por mayor',
+  'volumen',
+  'por volumen',
+  'descuento',
+  'descuentos',
+  'descuento por volumen',
+  'precio especial',
+  'precios especiales',
+  'cotizacion especial',
+  'pedido grande',
+  'pedidos grandes',
+  'varias piezas',
+  'muchas piezas',
+  'por caja',
+  'docena',
+  'docenas',
+  'lote',
+  'lotes',
+  'distribuidor',
+  'reventa',
+  'revender',
+];
+
+const UNIDADES_NO_VOLUMEN = new Set([
+  'ml',
+  'l',
+  'lt',
+  'lts',
+  'litro',
+  'litros',
+  'g',
+  'gr',
+  'grs',
+  'gramo',
+  'gramos',
+  'kg',
+  'kilo',
+  'kilos',
+  'mg',
+  'oz',
+  'onza',
+  'onzas',
+  'peso',
+  'pesos',
+  'mxn',
+  'usd',
+  'dolar',
+  'dolares',
+  'am',
+  'pm',
+  'h',
+  'hr',
+  'hrs',
+  'hs',
+  'hora',
+  'horas',
+  'min',
+  'minuto',
+  'minutos',
+  'dia',
+  'dias',
+  'semana',
+  'semanas',
+  'mes',
+  'meses',
+  'ano',
+  'anos',
+  'cm',
+  'mm',
+  'm',
+  'metro',
+  'metros',
+  'pulgada',
+  'pulgadas',
+  'porciento',
+  'ciento',
+  'km',
+]);
+
+function detectarConsultaMayoreoOVolumen(
+  rawQuery: string,
+  normalized: string,
+  tokens: string[]
+): { match: boolean; cantidad?: number } {
+  const regexCantidad = /(?:^|\s)(\$?)(\d{2,4})(%?)(?:\s+([a-záéíóúñ]+))?/gi;
+  let cantidadDetectada: number | undefined;
+
+  for (const match of rawQuery.matchAll(regexCantidad)) {
+    const prefixCurrency = match[1];
+    const digits = match[2];
+    const suffixPercent = match[3];
+    const nextWordRaw = match[4] ?? '';
+    if (prefixCurrency === '$' || suffixPercent === '%') continue;
+
+    const num = Number.parseInt(digits, 10);
+    if (!Number.isFinite(num) || num < 10 || num > 10000) continue;
+
+    const nextWordNorm = normalizarTextoAsistente(nextWordRaw);
+    if (nextWordNorm && UNIDADES_NO_VOLUMEN.has(nextWordNorm)) continue;
+
+    cantidadDetectada = num;
+    break;
+  }
+
+  if (
+    contieneFraseOToken(normalized, tokens, MAYOREO_KEYWORDS) ||
+    cantidadDetectada !== undefined
+  ) {
+    return { match: true, cantidad: cantidadDetectada };
+  }
+
+  return { match: false };
+}
+
 function buscarFrasesRelevantesEnTexto(
   queryTokens: string[],
   targetText: string
@@ -724,6 +863,23 @@ export function generarRespuestaAsistente(
   ]);
   if (matchesPagos) return buildPagosReply(ctx);
 
+  const mayoreoCheck = detectarConsultaMayoreoOVolumen(
+    rawQuery,
+    normalized,
+    tokens
+  );
+  if (mayoreoCheck.match) {
+    const ejemploPiezas =
+      mayoreoCheck.cantidad && mayoreoCheck.cantidad >= 10
+        ? mayoreoCheck.cantidad
+        : 30;
+    return {
+      text: `Para pedidos por volumen o cotizaciones especiales (como ${ejemploPiezas} piezas), con gusto te preparamos una propuesta personalizada directamente con nuestro equipo por WhatsApp.`,
+      suggestWhatsApp: true,
+      whatsappContextHint: rawQuery.trim(),
+    };
+  }
+
   const matchesReglas = contieneFraseOToken(normalized, tokens, [
     'regla',
     'reglas',
@@ -744,7 +900,6 @@ export function generarRespuestaAsistente(
     'anticipo',
     'urgente',
     'urgentes',
-    'mayoreo',
     'factura',
     'facturacion',
     'facturan',
@@ -796,21 +951,24 @@ export function generarRespuestaAsistente(
     };
   }
 
-  // Coincidencia semántica en prompt_negocio y textos entrenados por el dueño
-  const promptMatches = buscarFrasesRelevantesEnTexto(
-    tokens,
-    entrenamiento_asistente.prompt_negocio ?? ''
-  );
-  if (promptMatches.length > 0) {
-    return {
-      text: `${tonoText(tono, {
-        elegante: `Con gusto le comparto información de ${ctx.empresaNombre}:`,
-        amigable: `¡Claro! Te comparto esto sobre ${ctx.empresaNombre}:`,
-        directo: `Información de ${ctx.empresaNombre}:`,
-      })}\n\n${promptMatches.join(' ')}`,
-      suggestWhatsApp: true,
-      whatsappContextHint: rawQuery.trim(),
-    };
+  // Coincidencia semántica en prompt_negocio únicamente si no contiene instrucciones de rol o sistema
+  const promptNegocio = entrenamiento_asistente.prompt_negocio ?? '';
+  if (!contieneInstruccionesDePrompt(promptNegocio)) {
+    const promptMatches = buscarFrasesRelevantesEnTexto(
+      tokens,
+      promptNegocio
+    ).filter((frase) => !contieneInstruccionesDePrompt(frase));
+    if (promptMatches.length > 0) {
+      return {
+        text: `${tonoText(tono, {
+          elegante: `Con gusto le comparto información de ${ctx.empresaNombre}:`,
+          amigable: `¡Claro! Te comparto esto sobre ${ctx.empresaNombre}:`,
+          directo: `Información de ${ctx.empresaNombre}:`,
+        })}\n\n${promptMatches.join(' ')}`,
+        suggestWhatsApp: true,
+        whatsappContextHint: rawQuery.trim(),
+      };
+    }
   }
 
   const reglasMatches = buscarFrasesRelevantesEnTexto(
