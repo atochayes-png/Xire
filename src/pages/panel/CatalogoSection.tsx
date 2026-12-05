@@ -1,15 +1,19 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Edit3,
+  Image as ImageIcon,
   Loader2,
   Package,
   Plus,
   Power,
   Search,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import { uploadXireMediaImage } from '@/lib/branding';
 import { formatearMonedaMXN } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
 import type { CatalogoItem, PerfilUsuario } from '@/types/database';
@@ -50,11 +54,14 @@ export function CatalogoSection({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<CatalogoItem | null>(null);
   const [saving, setSaving] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   const [nombre, setNombre] = useState('');
   const [descripcion, setDescripcion] = useState('');
   const [categoria, setCategoria] = useState('General');
+  const [imagenUrl, setImagenUrl] = useState('');
   const [precio, setPrecio] = useState('');
   const [costoInsumo, setCostoInsumo] = useState('0');
   const [controlarStock, setControlarStock] = useState(false);
@@ -95,6 +102,7 @@ export function CatalogoSection({
     setNombre('');
     setDescripcion('');
     setCategoria('General');
+    setImagenUrl('');
     setPrecio('');
     setCostoInsumo('0');
     setControlarStock(false);
@@ -109,6 +117,7 @@ export function CatalogoSection({
     setNombre(item.nombre);
     setDescripcion(item.descripcion ?? '');
     setCategoria(item.categoria ?? 'General');
+    setImagenUrl(item.imagen_url ?? '');
     setPrecio(String(item.precio));
     setCostoInsumo(String(item.costo_insumo ?? 0));
     setControlarStock(Boolean(item.controlar_stock));
@@ -118,9 +127,32 @@ export function CatalogoSection({
   }
 
   function closeModal() {
-    if (saving) return;
+    if (saving || uploadingImage) return;
     setModalOpen(false);
     setFormError(null);
+  }
+
+  async function handleProductImageUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !canEdit) return;
+
+    setFormError(null);
+    setUploadingImage(true);
+
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'png';
+    const safeExt = ext === 'jpeg' ? 'jpg' : ext;
+    const storagePath = `${empresaId}/productos/${Date.now()}.${safeExt}`;
+
+    const { publicUrl, error } = await uploadXireMediaImage(file, storagePath);
+    if (error || !publicUrl) {
+      setFormError(error ?? 'No se pudo subir la foto del producto.');
+      setUploadingImage(false);
+      return;
+    }
+
+    setImagenUrl(publicUrl);
+    setUploadingImage(false);
   }
 
   async function handleSaveItem(event: FormEvent<HTMLFormElement>) {
@@ -155,6 +187,7 @@ export function CatalogoSection({
       nombre: cleanNombre,
       descripcion: descripcion.trim() || null,
       categoria: cleanCategoria,
+      imagen_url: imagenUrl.trim() || null,
       precio: numPrecio,
       costo_insumo: numCosto,
       controlar_stock: controlarStock,
@@ -231,7 +264,7 @@ export function CatalogoSection({
           <button
             type="button"
             onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
+            className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
           >
             <Plus className="h-4 w-4" />
             Nuevo producto / servicio
@@ -336,14 +369,29 @@ export function CatalogoSection({
                       }`}
                     >
                       <td className="px-5 py-3.5">
-                        <p className="font-semibold text-slate-900">
-                          {item.nombre}
-                        </p>
-                        {item.descripcion && (
-                          <p className="mt-0.5 line-clamp-1 text-xs text-slate-500">
-                            {item.descripcion}
-                          </p>
-                        )}
+                        <div className="flex items-center gap-3">
+                          {item.imagen_url ? (
+                            <img
+                              src={item.imagen_url}
+                              alt={item.nombre}
+                              className="h-11 w-11 shrink-0 rounded-xl border border-slate-200 object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-300">
+                              <ImageIcon className="h-5 w-5" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900">
+                              {item.nombre}
+                            </p>
+                            {item.descripcion && (
+                              <p className="mt-0.5 line-clamp-1 text-xs text-slate-500">
+                                {item.descripcion}
+                              </p>
+                            )}
+                          </div>
+                        </div>
                       </td>
                       <td className="px-5 py-3.5">
                         <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
@@ -501,6 +549,77 @@ export function CatalogoSection({
                 </datalist>
               </div>
 
+              {/* Foto del producto */}
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-800">
+                    Foto del producto (opcional)
+                  </label>
+                  {imagenUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setImagenUrl('')}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 hover:text-rose-700"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Quitar foto
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white">
+                    {imagenUrl ? (
+                      <img
+                        src={imagenUrl}
+                        alt={nombre || 'Vista previa'}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <ImageIcon className="h-6 w-6 text-slate-300" />
+                    )}
+                  </div>
+
+                  <div className="flex-1 space-y-2">
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        ref={imageInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        disabled={uploadingImage}
+                        onChange={(e) => void handleProductImageUpload(e)}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingImage}
+                        onClick={() => imageInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+                      >
+                        {uploadingImage ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Subiendo...
+                          </>
+                        ) : (
+                          <>
+                            <Upload className="h-3.5 w-3.5" />
+                            Subir foto
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <input
+                      type="url"
+                      value={imagenUrl}
+                      onChange={(e) => setImagenUrl(e.target.value)}
+                      placeholder="O pega una URL de imagen (https://...)"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-medium text-slate-700">
@@ -602,8 +721,8 @@ export function CatalogoSection({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                  disabled={saving || uploadingImage}
+                  className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition disabled:opacity-60"
                 >
                   {saving ? (
                     <>

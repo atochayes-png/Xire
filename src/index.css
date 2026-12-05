@@ -1,1 +1,36 @@
 @import "tailwindcss";
+
+:root {
+  --brand-primary: #0f172a;
+  --brand-primary-fg: #ffffff;
+  --brand-accent: #2563eb;
+  --brand-accent-fg: #ffffff;
+  --brand-accent-soft: rgba(37, 99, 235, 0.12);
+  --brand-primary-soft: rgba(15, 23, 42, 0.08);
+}
+
+.btn-brand-primary {
+  background-color: var(--brand-primary);
+  color: var(--brand-primary-fg);
+}
+
+.btn-brand-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-brand-accent {
+  background-color: var(--brand-accent);
+  color: var(--brand-accent-fg);
+}
+
+.btn-brand-accent:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+.text-brand-accent {
+  color: var(--brand-accent);
+}
+
+.bg-brand-accent-soft {
+  background-color: var(--brand-accent-soft);
+}

@@ -45,6 +45,15 @@ export interface DatosFiscalesEmpresa {
   regimen?: string;
 }
 
+export interface IdentidadVisualEmpresa {
+  logo_url?: string;
+  color_primario?: string;
+  color_acento?: string;
+  whatsapp?: string;
+  ubicacion?: string;
+  mensaje_bienvenida?: string;
+}
+
 export interface Database {
   public: {
     Tables: {
@@ -57,6 +66,7 @@ export interface Database {
           datos_cobro: Json;
           datos_fiscales: Json;
           bloques_activos: Json;
+          identidad_visual: Json;
           activa: boolean;
           created_at?: string;
           updated_at?: string;
@@ -69,6 +79,7 @@ export interface Database {
           datos_cobro?: Json;
           datos_fiscales?: Json;
           bloques_activos?: Json;
+          identidad_visual?: Json;
           activa?: boolean;
           created_at?: string;
           updated_at?: string;
@@ -81,6 +92,7 @@ export interface Database {
           datos_cobro?: Json;
           datos_fiscales?: Json;
           bloques_activos?: Json;
+          identidad_visual?: Json;
           activa?: boolean;
           created_at?: string;
           updated_at?: string;
@@ -138,6 +150,7 @@ export interface Database {
           nombre: string;
           descripcion: string | null;
           categoria: string | null;
+          imagen_url: string | null;
           precio: number;
           costo_insumo: number;
           controlar_stock: boolean;
@@ -152,6 +165,7 @@ export interface Database {
           nombre: string;
           descripcion?: string | null;
           categoria?: string | null;
+          imagen_url?: string | null;
           precio: number;
           costo_insumo?: number;
           controlar_stock?: boolean;
@@ -166,6 +180,7 @@ export interface Database {
           nombre?: string;
           descripcion?: string | null;
           categoria?: string | null;
+          imagen_url?: string | null;
           precio?: number;
           costo_insumo?: number;
           controlar_stock?: boolean;
@@ -195,6 +210,8 @@ export interface Database {
           metodo_pago: MetodoPago;
           estatus_pago: EstatusPagoOrden;
           items: Json;
+          detalles_json: Json;
+          subtotal: number;
           total: number;
           notas: string | null;
           creado_por: string | null;
@@ -211,6 +228,8 @@ export interface Database {
           metodo_pago?: MetodoPago;
           estatus_pago?: EstatusPagoOrden;
           items?: Json;
+          detalles_json?: Json;
+          subtotal?: number;
           total?: number;
           notas?: string | null;
           creado_por?: string | null;
@@ -227,6 +246,8 @@ export interface Database {
           metodo_pago?: MetodoPago;
           estatus_pago?: EstatusPagoOrden;
           items?: Json;
+          detalles_json?: Json;
+          subtotal?: number;
           total?: number;
           notas?: string | null;
           creado_por?: string | null;

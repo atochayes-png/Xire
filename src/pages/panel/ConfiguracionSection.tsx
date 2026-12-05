@@ -1,14 +1,33 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   Building2,
   CheckCircle2,
+  Image as ImageIcon,
   Landmark,
   Loader2,
+  MapPin,
+  MessageCircle,
+  Palette,
   Save,
   ShieldCheck,
+  Sparkles,
+  Store,
+  Trash2,
+  Upload,
 } from 'lucide-react';
+import {
+  DEFAULT_BRAND_ACCENT,
+  DEFAULT_BRAND_PRIMARY,
+  getContrastTextColor,
+  hexToRgba,
+  normalizeHexColor,
+  PALETAS_MARCA_SUGERIDAS,
+  parseIdentidadVisual,
+  uploadXireMediaImage,
+} from '@/lib/branding';
 import { leerJsonObjeto } from '@/lib/format';
+import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type { Empresa, Json, PerfilUsuario } from '@/types/database';
 
@@ -33,11 +52,24 @@ export function ConfiguracionSection({
   onRefreshData,
 }: ConfiguracionSectionProps) {
   const esDueno = perfil.rol === 'dueno';
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const syncedEmpresaIdRef = useRef<string | null>(null);
 
+  // Identidad visual y contacto
+  const [logoUrl, setLogoUrl] = useState('');
+  const [colorPrimario, setColorPrimario] = useState(DEFAULT_BRAND_PRIMARY);
+  const [colorAcento, setColorAcento] = useState(DEFAULT_BRAND_ACCENT);
+  const [whatsapp, setWhatsapp] = useState('');
+  const [ubicacion, setUbicacion] = useState('');
+  const [mensajeBienvenida, setMensajeBienvenida] = useState('');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  // Datos de cobro
   const [banco, setBanco] = useState('');
   const [clabe, setClabe] = useState('');
   const [titular, setTitular] = useState('');
 
+  // Datos fiscales
   const [rfc, setRfc] = useState('');
   const [razonSocial, setRazonSocial] = useState('');
   const [regimen, setRegimen] = useState('');
@@ -47,8 +79,19 @@ export function ConfiguracionSection({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    if (syncedEmpresaIdRef.current === empresa.id) return;
+    syncedEmpresaIdRef.current = empresa.id;
+
+    const identidad = parseIdentidadVisual(empresa.identidad_visual);
     const cobro = leerJsonObjeto(empresa.datos_cobro);
     const fiscales = leerJsonObjeto(empresa.datos_fiscales);
+
+    setLogoUrl(identidad.logo_url);
+    setColorPrimario(identidad.color_primario);
+    setColorAcento(identidad.color_acento);
+    setWhatsapp(identidad.whatsapp);
+    setUbicacion(identidad.ubicacion);
+    setMensajeBienvenida(identidad.mensaje_bienvenida);
 
     setBanco(cobro.banco ?? '');
     setClabe(cobro.clabe ?? '');
@@ -59,12 +102,76 @@ export function ConfiguracionSection({
     setRegimen(fiscales.regimen ?? '');
   }, [empresa]);
 
+  async function handleLogoChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !esDueno) return;
+
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setUploadingLogo(true);
+
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'png';
+    const safeExt = ext === 'jpeg' ? 'jpg' : ext;
+    const storagePath = `${empresa.id}/logo-${Date.now()}.${safeExt}`;
+
+    const { publicUrl, error } = await uploadXireMediaImage(file, storagePath);
+    if (error || !publicUrl) {
+      setErrorMsg(error ?? 'No se pudo subir el logotipo.');
+      setUploadingLogo(false);
+      return;
+    }
+
+    const existingIdentidad = leerJsonObjeto(empresa.identidad_visual);
+    const { error: updateError } = await supabase
+      .from('empresas')
+      .update({
+        identidad_visual: {
+          ...existingIdentidad,
+          logo_url: publicUrl,
+        },
+      })
+      .eq('id', empresa.id);
+
+    if (updateError) {
+      setLogoUrl(publicUrl);
+      setErrorMsg(
+        `El logo se subió, pero falló al guardar en empresa: ${updateError.message}`
+      );
+      setUploadingLogo(false);
+      return;
+    }
+
+    setLogoUrl(publicUrl);
+    await onRefreshData();
+    setUploadingLogo(false);
+    setSuccessMsg('Logotipo actualizado correctamente.');
+  }
+
+  function handleRemoveLogo() {
+    if (!esDueno) return;
+    setLogoUrl('');
+  }
+
   async function handleSaveConfig(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!esDueno) return;
 
     setErrorMsg(null);
     setSuccessMsg(null);
+
+    const cleanWhatsappRaw = whatsapp.trim();
+    let cleanWhatsapp = '';
+    if (cleanWhatsappRaw.length > 0) {
+      const diez = extraerDiezDigitosMX(cleanWhatsappRaw);
+      if (!diez) {
+        setErrorMsg(
+          'El WhatsApp del negocio debe tener exactamente 10 dígitos válidos.'
+        );
+        return;
+      }
+      cleanWhatsapp = diez;
+    }
 
     const cleanClabe = clabe.replace(/\D/g, '');
     if (cleanClabe.length > 0 && cleanClabe.length !== 18) {
@@ -78,8 +185,22 @@ export function ConfiguracionSection({
       return;
     }
 
+    const cleanPrimary = normalizeHexColor(colorPrimario, DEFAULT_BRAND_PRIMARY);
+    const cleanAccent = normalizeHexColor(colorAcento, DEFAULT_BRAND_ACCENT);
+
+    const existingIdentidad = leerJsonObjeto(empresa.identidad_visual);
     const existingCobro = leerJsonObjeto(empresa.datos_cobro);
     const existingFiscales = leerJsonObjeto(empresa.datos_fiscales);
+
+    const nextIdentidadVisual: Json = {
+      ...existingIdentidad,
+      logo_url: logoUrl.trim(),
+      color_primario: cleanPrimary,
+      color_acento: cleanAccent,
+      whatsapp: cleanWhatsapp,
+      ubicacion: ubicacion.trim(),
+      mensaje_bienvenida: mensajeBienvenida.trim(),
+    };
 
     const nextDatosCobro: Json = {
       ...existingCobro,
@@ -100,6 +221,7 @@ export function ConfiguracionSection({
     const { error } = await supabase
       .from('empresas')
       .update({
+        identidad_visual: nextIdentidadVisual,
         datos_cobro: nextDatosCobro,
         datos_fiscales: nextDatosFiscales,
       })
@@ -111,10 +233,20 @@ export function ConfiguracionSection({
       return;
     }
 
+    setColorPrimario(cleanPrimary);
+    setColorAcento(cleanAccent);
+    setWhatsapp(cleanWhatsapp);
     await onRefreshData();
     setSaving(false);
-    setSuccessMsg('Datos de cobro y fiscales actualizados correctamente.');
+    setSuccessMsg(
+      'Identidad visual, datos de cobro e información fiscal actualizados correctamente.'
+    );
   }
+
+  const previewPrimary = normalizeHexColor(colorPrimario, DEFAULT_BRAND_PRIMARY);
+  const previewAccent = normalizeHexColor(colorAcento, DEFAULT_BRAND_ACCENT);
+  const previewPrimaryFg = getContrastTextColor(previewPrimary);
+  const previewAccentFg = getContrastTextColor(previewAccent);
 
   return (
     <div className="space-y-5">
@@ -123,7 +255,7 @@ export function ConfiguracionSection({
           Configuración de Empresa
         </h2>
         <p className="text-sm text-slate-500">
-          Administra los datos bancarios para cobros por transferencia y tu información fiscal.
+          Personaliza la identidad visual de tu marca, datos de contacto, cobros y facturación.
         </p>
       </div>
 
@@ -151,16 +283,363 @@ export function ConfiguracionSection({
       )}
 
       <form onSubmit={handleSaveConfig} className="grid gap-6 lg:grid-cols-2">
+        {/* Identidad Visual y Contacto del Negocio */}
+        <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+          <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+            <Palette className="text-brand-accent h-4 w-4" />
+            <div>
+              <h3 className="text-base font-bold text-slate-900">
+                Identidad Visual y Contacto del Negocio
+              </h3>
+              <p className="text-xs text-slate-500">
+                Tu logotipo, colores y datos de contacto se aplican automáticamente en este panel y en tu tienda pública.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-12">
+            {/* Columna izquierda: Logotipo + Paleta */}
+            <div className="space-y-5 lg:col-span-7">
+              {/* Logotipo */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <label className="block text-xs font-semibold text-slate-800">
+                  Logotipo del negocio
+                </label>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Formatos PNG, JPG o WEBP (máx. 5 MB). Se mostrará en la barra lateral y en tu catálogo público.
+                </p>
+
+                <div className="mt-3 flex flex-wrap items-center gap-4">
+                  <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+                    {logoUrl ? (
+                      <img
+                        src={logoUrl}
+                        alt={`Logo de ${empresa.nombre}`}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <ImageIcon className="h-7 w-7 text-slate-300" />
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={!esDueno || uploadingLogo}
+                      onChange={(e) => void handleLogoChange(e)}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={!esDueno || uploadingLogo}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60"
+                    >
+                      {uploadingLogo ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Subiendo logo...
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="h-3.5 w-3.5" />
+                          {logoUrl ? 'Cambiar logotipo' : 'Subir logotipo'}
+                        </>
+                      )}
+                    </button>
+
+                    {logoUrl && esDueno && (
+                      <button
+                        type="button"
+                        disabled={uploadingLogo}
+                        onClick={handleRemoveLogo}
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-rose-600 transition hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Selectores de color */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Color primario
+                  </label>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <input
+                      type="color"
+                      disabled={!esDueno}
+                      value={previewPrimary}
+                      onChange={(e) => setColorPrimario(e.target.value)}
+                      className="h-10 w-12 cursor-pointer rounded-xl border border-slate-300 bg-white p-1 disabled:cursor-not-allowed disabled:opacity-60"
+                    />
+                    <input
+                      type="text"
+                      disabled={!esDueno}
+                      value={colorPrimario}
+                      onChange={(e) => setColorPrimario(e.target.value)}
+                      placeholder="#0f172a"
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 uppercase outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Color de acento
+                  </label>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <input
+                      type="color"
+                      disabled={!esDueno}
+                      value={previewAccent}
+                      onChange={(e) => setColorAcento(e.target.value)}
+                      className="h-10 w-12 cursor-pointer rounded-xl border border-slate-300 bg-white p-1 disabled:cursor-not-allowed disabled:opacity-60"
+                    />
+                    <input
+                      type="text"
+                      disabled={!esDueno}
+                      value={colorAcento}
+                      onChange={(e) => setColorAcento(e.target.value)}
+                      placeholder="#2563eb"
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 uppercase outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Paletas sugeridas */}
+              <div>
+                <p className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                  <Sparkles className="text-brand-accent h-3.5 w-3.5" />
+                  Paletas rápidas sugeridas
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {PALETAS_MARCA_SUGERIDAS.map((paleta) => {
+                    const selected =
+                      previewPrimary === paleta.color_primario &&
+                      previewAccent === paleta.color_acento;
+                    return (
+                      <button
+                        key={paleta.id}
+                        type="button"
+                        disabled={!esDueno}
+                        onClick={() => {
+                          setColorPrimario(paleta.color_primario);
+                          setColorAcento(paleta.color_acento);
+                        }}
+                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                          selected
+                            ? 'border-slate-900 bg-slate-900/5 text-slate-900 ring-1 ring-slate-900/20'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="inline-flex items-center -space-x-1">
+                          <span
+                            className="h-3.5 w-3.5 rounded-full ring-1 ring-white"
+                            style={{ backgroundColor: paleta.color_primario }}
+                          />
+                          <span
+                            className="h-3.5 w-3.5 rounded-full ring-1 ring-white"
+                            style={{ backgroundColor: paleta.color_acento }}
+                          />
+                        </span>
+                        {paleta.nombre}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Contacto y Ubicación */}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    WhatsApp para recibir pedidos (10 dígitos)
+                  </label>
+                  <div className="relative mt-1">
+                    <MessageCircle className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      disabled={!esDueno}
+                      value={whatsapp}
+                      onChange={(e) => setWhatsapp(e.target.value)}
+                      placeholder="9991234567"
+                      className="w-full rounded-xl border border-slate-300 py-2 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Ubicación (dirección o link de Google Maps)
+                  </label>
+                  <div className="relative mt-1">
+                    <MapPin className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      disabled={!esDueno}
+                      value={ubicacion}
+                      onChange={(e) => setUbicacion(e.target.value)}
+                      placeholder="Av. Reforma #120 o https://maps.app.goo.gl/..."
+                      className="w-full rounded-xl border border-slate-300 py-2 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Mensaje de bienvenida en tu tienda
+                </label>
+                <textarea
+                  rows={2}
+                  disabled={!esDueno}
+                  value={mensajeBienvenida}
+                  onChange={(e) => setMensajeBienvenida(e.target.value)}
+                  placeholder="Ej. ¡Bienvenido! Arma tu pedido en línea y recíbelo hoy mismo."
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+                />
+              </div>
+            </div>
+
+            {/* Columna derecha: Vista previa en vivo */}
+            <div className="lg:col-span-5">
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Vista previa en vivo
+                </p>
+
+                <div className="mt-3 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                  {/* Header simulado */}
+                  <div
+                    className="p-4"
+                    style={{
+                      backgroundColor: previewPrimary,
+                      color: previewPrimaryFg,
+                    }}
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/95 shadow-xs">
+                        {logoUrl ? (
+                          <img
+                            src={logoUrl}
+                            alt="Preview logo"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Store
+                            className="h-5 w-5"
+                            style={{ color: previewPrimary }}
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold">
+                          {empresa.nombre}
+                        </p>
+                        {empresa.giro && (
+                          <p className="truncate text-[11px] opacity-80">
+                            {empresa.giro}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="mt-3 text-xs opacity-90">
+                      {mensajeBienvenida.trim() ||
+                        'Explora nuestro catálogo y realiza tu pedido en minutos.'}
+                    </p>
+
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <span
+                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: previewAccent,
+                          color: previewAccentFg,
+                        }}
+                      >
+                        <MessageCircle className="h-3 w-3" />
+                        {whatsapp ? formatearCelularMX(whatsapp) : 'WhatsApp'}
+                      </span>
+                      {ubicacion.trim() && (
+                        <span className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-medium">
+                          <MapPin className="h-3 w-3" />
+                          Ubicación
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Cuerpo simulado */}
+                  <div className="space-y-3 p-4">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="rounded-full px-3 py-1 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: previewAccent,
+                          color: previewAccentFg,
+                        }}
+                      >
+                        Destacados
+                      </span>
+                      <span
+                        className="rounded-full px-3 py-1 text-[11px] font-medium"
+                        style={{
+                          backgroundColor: hexToRgba(previewAccent, 0.12),
+                          color: previewAccent,
+                        }}
+                      >
+                        Categoría
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-xl border border-slate-200 p-3">
+                      <div>
+                        <p className="text-xs font-bold text-slate-900">
+                          Producto de ejemplo
+                        </p>
+                        <p
+                          className="text-xs font-bold"
+                          style={{ color: previewAccent }}
+                        >
+                          $149.00
+                        </p>
+                      </div>
+                      <span
+                        className="rounded-xl px-3 py-1.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: previewPrimary,
+                          color: previewPrimaryFg,
+                        }}
+                      >
+                        Agregar
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* Datos de cobro */}
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-            <Landmark className="h-4 w-4 text-sky-600" />
+            <Landmark className="text-brand-accent h-4 w-4" />
             <div>
               <h3 className="text-base font-bold text-slate-900">
                 Datos de cobro (Transferencias)
               </h3>
               <p className="text-xs text-slate-500">
-                Cuenta destino para pagos de tus clientes por SPEI.
+                Cuenta destino para pagos de tus clientes por SPEI en POS y tienda pública.
               </p>
             </div>
           </div>
@@ -213,7 +692,7 @@ export function ConfiguracionSection({
         {/* Datos fiscales */}
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-            <Building2 className="h-4 w-4 text-sky-600" />
+            <Building2 className="text-brand-accent h-4 w-4" />
             <div>
               <h3 className="text-base font-bold text-slate-900">
                 Datos fiscales (SAT)
@@ -278,8 +757,8 @@ export function ConfiguracionSection({
           <div className="flex justify-end lg:col-span-2">
             <button
               type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
+              disabled={saving || uploadingLogo}
+              className="btn-brand-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold transition disabled:opacity-60"
             >
               {saving ? (
                 <>

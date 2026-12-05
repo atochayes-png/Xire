@@ -124,7 +124,7 @@ export function InicioSection({
           <button
             type="button"
             onClick={() => onNavigate('ordenes')}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
+            className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
           >
             <Plus className="h-4 w-4" />
             Nueva orden / POS
@@ -135,7 +135,7 @@ export function InicioSection({
               onClick={() => onNavigate('finanzas')}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
             >
-              <Wallet className="h-4 w-4 text-sky-600" />
+              <Wallet className="text-brand-accent h-4 w-4" />
               Finanzas
             </button>
           )}
@@ -218,7 +218,7 @@ export function InicioSection({
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <span className="inline-flex items-center rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-700">
+              <span className="bg-brand-accent-soft text-brand-accent inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold">
                 Tu tienda pública
               </span>
               <h3 className="mt-2 text-base font-bold text-slate-900">
@@ -240,7 +240,7 @@ export function InicioSection({
             <button
               type="button"
               onClick={() => void handleCopyUrl()}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+              className="btn-brand-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition"
             >
               {copiedUrl ? (
                 <>
@@ -282,7 +282,7 @@ export function InicioSection({
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <ShoppingBag className="h-4 w-4 text-sky-600" />
+              <ShoppingBag className="text-brand-accent h-4 w-4" />
               <h3 className="text-base font-bold text-slate-900">
                 Órdenes activas en curso
               </h3>
@@ -290,7 +290,7 @@ export function InicioSection({
             <button
               type="button"
               onClick={() => onNavigate('ordenes')}
-              className="text-xs font-semibold text-sky-600 hover:text-sky-700"
+              className="text-brand-accent text-xs font-semibold hover:opacity-80"
             >
               Ver todas
             </button>
