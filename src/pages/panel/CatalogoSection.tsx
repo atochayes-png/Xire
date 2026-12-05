@@ -1,0 +1,626 @@
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Edit3,
+  Loader2,
+  Package,
+  Plus,
+  Power,
+  Search,
+  X,
+} from 'lucide-react';
+import { formatearMonedaMXN } from '@/lib/format';
+import { supabase } from '@/lib/supabase';
+import type { CatalogoItem, PerfilUsuario } from '@/types/database';
+
+interface CatalogoSectionProps {
+  empresaId: string;
+  perfil: PerfilUsuario;
+  catalogo: CatalogoItem[];
+  onRefreshData: () => Promise<void>;
+}
+
+const CATEGORIAS_SUGERIDAS = [
+  'Alimentos',
+  'Bebidas',
+  'Productos',
+  'Servicios',
+  'Paquetes',
+  'General',
+];
+
+export function CatalogoSection({
+  empresaId,
+  perfil,
+  catalogo,
+  onRefreshData,
+}: CatalogoSectionProps) {
+  const canEdit =
+    perfil.rol === 'dueno' ||
+    perfil.rol === 'admin' ||
+    perfil.rol === 'operativo';
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [estadoFiltro, setEstadoFiltro] = useState<'todos' | 'activos' | 'inactivos'>('todos');
+  const [categoriaFiltro, setCategoriaFiltro] = useState('Todas');
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<CatalogoItem | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [nombre, setNombre] = useState('');
+  const [descripcion, setDescripcion] = useState('');
+  const [categoria, setCategoria] = useState('General');
+  const [precio, setPrecio] = useState('');
+  const [costoInsumo, setCostoInsumo] = useState('0');
+  const [controlarStock, setControlarStock] = useState(false);
+  const [stockActual, setStockActual] = useState('0');
+  const [activo, setActivo] = useState(true);
+
+  const categorias = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of catalogo) {
+      if (item.categoria?.trim()) set.add(item.categoria.trim());
+    }
+    return ['Todas', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [catalogo]);
+
+  const itemsFiltrados = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return catalogo.filter((item) => {
+      if (estadoFiltro === 'activos' && !item.activo) return false;
+      if (estadoFiltro === 'inactivos' && item.activo) return false;
+      if (
+        categoriaFiltro !== 'Todas' &&
+        (item.categoria?.trim() || 'General') !== categoriaFiltro
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.nombre.toLowerCase().includes(q) ||
+        (item.descripcion?.toLowerCase().includes(q) ?? false) ||
+        (item.categoria?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [catalogo, categoriaFiltro, estadoFiltro, searchTerm]);
+
+  function openCreateModal() {
+    setEditingItem(null);
+    setFormError(null);
+    setNombre('');
+    setDescripcion('');
+    setCategoria('General');
+    setPrecio('');
+    setCostoInsumo('0');
+    setControlarStock(false);
+    setStockActual('0');
+    setActivo(true);
+    setModalOpen(true);
+  }
+
+  function openEditModal(item: CatalogoItem) {
+    setEditingItem(item);
+    setFormError(null);
+    setNombre(item.nombre);
+    setDescripcion(item.descripcion ?? '');
+    setCategoria(item.categoria ?? 'General');
+    setPrecio(String(item.precio));
+    setCostoInsumo(String(item.costo_insumo ?? 0));
+    setControlarStock(Boolean(item.controlar_stock));
+    setStockActual(String(item.stock_actual ?? 0));
+    setActivo(Boolean(item.activo));
+    setModalOpen(true);
+  }
+
+  function closeModal() {
+    if (saving) return;
+    setModalOpen(false);
+    setFormError(null);
+  }
+
+  async function handleSaveItem(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canEdit) return;
+    setFormError(null);
+
+    const cleanNombre = nombre.trim();
+    const cleanCategoria = categoria.trim() || 'General';
+    const numPrecio = Number(precio);
+    const numCosto = Number(costoInsumo || 0);
+    const numStock = Math.max(0, Math.floor(Number(stockActual || 0)));
+
+    if (!cleanNombre) {
+      setFormError('El nombre del producto o servicio es obligatorio.');
+      return;
+    }
+
+    if (!Number.isFinite(numPrecio) || numPrecio < 0) {
+      setFormError('Ingresa un precio válido mayor o igual a 0.');
+      return;
+    }
+
+    if (!Number.isFinite(numCosto) || numCosto < 0) {
+      setFormError('El costo de insumo debe ser mayor o igual a 0.');
+      return;
+    }
+
+    setSaving(true);
+
+    const payload = {
+      nombre: cleanNombre,
+      descripcion: descripcion.trim() || null,
+      categoria: cleanCategoria,
+      precio: numPrecio,
+      costo_insumo: numCosto,
+      controlar_stock: controlarStock,
+      stock_actual: controlarStock ? numStock : 0,
+      activo,
+    };
+
+    if (editingItem) {
+      const { error } = await supabase
+        .from('catalogo_items')
+        .update(payload)
+        .eq('id', editingItem.id)
+        .eq('empresa_id', empresaId);
+
+      if (error) {
+        setFormError(error.message);
+        setSaving(false);
+        return;
+      }
+    } else {
+      const { error } = await supabase.from('catalogo_items').insert({
+        empresa_id: empresaId,
+        ...payload,
+      });
+
+      if (error) {
+        setFormError(error.message);
+        setSaving(false);
+        return;
+      }
+    }
+
+    await onRefreshData();
+    setSaving(false);
+    setModalOpen(false);
+  }
+
+  async function handleToggleActivo(item: CatalogoItem) {
+    if (!canEdit) return;
+    setTogglingId(item.id);
+    setErrorMsg(null);
+
+    const { error } = await supabase
+      .from('catalogo_items')
+      .update({ activo: !item.activo })
+      .eq('id', item.id)
+      .eq('empresa_id', empresaId);
+
+    if (error) {
+      setErrorMsg(`No se pudo actualizar "${item.nombre}": ${error.message}`);
+    } else {
+      await onRefreshData();
+    }
+
+    setTogglingId(null);
+  }
+
+  const margenEstimado =
+    (Number(precio) || 0) - (Number(costoInsumo) || 0);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900">
+            Catálogo de Productos y Servicios
+          </h2>
+          <p className="text-sm text-slate-500">
+            Administra precios, costos de insumo e inventario para tu POS y enlace público.
+          </p>
+        </div>
+
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            Nuevo producto / servicio
+          </button>
+        )}
+      </div>
+
+      {errorMsg && (
+        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {/* Filtros */}
+      <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:flex-row lg:items-center lg:justify-between">
+        <div className="relative flex-1 lg:max-w-sm">
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            type="search"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Buscar por nombre, categoría o descripción..."
+            className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={categoriaFiltro}
+            onChange={(e) => setCategoriaFiltro(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 outline-none focus:border-sky-500"
+          >
+            {categorias.map((cat) => (
+              <option key={cat} value={cat}>
+                Categoría: {cat}
+              </option>
+            ))}
+          </select>
+
+          <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1">
+            {(
+              [
+                { id: 'todos', label: 'Todos' },
+                { id: 'activos', label: 'Activos' },
+                { id: 'inactivos', label: 'Inactivos' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setEstadoFiltro(opt.id)}
+                className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                  estadoFiltro === opt.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Lista / Grid */}
+      {itemsFiltrados.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white py-14 text-center shadow-xs">
+          <Package className="mx-auto h-8 w-8 text-slate-300" />
+          <p className="mt-3 text-sm font-medium text-slate-700">
+            {catalogo.length === 0
+              ? 'Tu catálogo aún está vacío'
+              : 'No hay productos que coincidan con tu filtro'}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Registra tus productos o servicios para comenzar a vender en el POS.
+          </p>
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-5 py-3">Producto / Servicio</th>
+                  <th className="px-5 py-3">Categoría</th>
+                  <th className="px-5 py-3">Precio</th>
+                  <th className="px-5 py-3">Costo insumo</th>
+                  <th className="px-5 py-3">Stock</th>
+                  <th className="px-5 py-3">Estado</th>
+                  {canEdit && <th className="px-5 py-3 text-right">Acciones</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {itemsFiltrados.map((item) => {
+                  const margen = Number(item.precio) - Number(item.costo_insumo ?? 0);
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`hover:bg-slate-50/70 ${
+                        !item.activo ? 'opacity-65' : ''
+                      }`}
+                    >
+                      <td className="px-5 py-3.5">
+                        <p className="font-semibold text-slate-900">
+                          {item.nombre}
+                        </p>
+                        {item.descripcion && (
+                          <p className="mt-0.5 line-clamp-1 text-xs text-slate-500">
+                            {item.descripcion}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                          {item.categoria || 'General'}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 font-bold text-slate-900">
+                        {formatearMonedaMXN(item.precio)}
+                      </td>
+                      <td className="px-5 py-3.5 text-xs text-slate-600">
+                        <p>{formatearMonedaMXN(item.costo_insumo)}</p>
+                        <p className="text-[11px] text-emerald-700">
+                          Margen: {formatearMonedaMXN(margen)}
+                        </p>
+                      </td>
+                      <td className="px-5 py-3.5 text-xs">
+                        {item.controlar_stock ? (
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                              item.stock_actual <= 0
+                                ? 'bg-rose-50 text-rose-700'
+                                : item.stock_actual <= 5
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {item.stock_actual} uds.
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Sin control</span>
+                        )}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        {item.activo ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Activo
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                            Inactivo
+                          </span>
+                        )}
+                      </td>
+                      {canEdit && (
+                        <td className="px-5 py-3.5 text-right">
+                          <div className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(item)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={togglingId === item.id}
+                              onClick={() => void handleToggleActivo(item)}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:opacity-60 ${
+                                item.activo
+                                  ? 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              }`}
+                            >
+                              <Power className="h-3.5 w-3.5" />
+                              {item.activo ? 'Desactivar' : 'Activar'}
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Crear / Editar */}
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/50 p-4">
+          <div className="my-8 w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">
+                  {editingItem ? 'Editar producto / servicio' : 'Nuevo producto / servicio'}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Disponible inmediatamente en el POS cuando esté activo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeModal}
+                disabled={saving}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {formError && (
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{formError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveItem} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Nombre *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={nombre}
+                  onChange={(e) => setNombre(e.target.value)}
+                  placeholder="Ej. Orden de tacos al pastor"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Descripción
+                </label>
+                <textarea
+                  rows={2}
+                  value={descripcion}
+                  onChange={(e) => setDescripcion(e.target.value)}
+                  placeholder="Detalles, presentación o ingredientes..."
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Categoría
+                </label>
+                <input
+                  type="text"
+                  list="xire-categorias-list"
+                  value={categoria}
+                  onChange={(e) => setCategoria(e.target.value)}
+                  placeholder="Ej. Alimentos, Bebidas, Servicios"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                />
+                <datalist id="xire-categorias-list">
+                  {CATEGORIAS_SUGERIDAS.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Precio de venta (MXN) *
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={precio}
+                    onChange={(e) => setPrecio(e.target.value)}
+                    placeholder="0.00"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Costo de insumo (MXN)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={costoInsumo}
+                    onChange={(e) => setCostoInsumo(e.target.value)}
+                    placeholder="0.00"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
+                Utilidad bruta unitaria estimada:{' '}
+                <span
+                  className={`font-bold ${
+                    margenEstimado >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {formatearMonedaMXN(margenEstimado)}
+                </span>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-slate-200 p-3.5">
+                <label className="flex cursor-pointer items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">
+                      Controlar inventario (stock)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Descuenta existencias automáticamente al crear órdenes en POS.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={controlarStock}
+                    onChange={(e) => setControlarStock(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  />
+                </label>
+
+                {controlarStock && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Stock actual (unidades)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={stockActual}
+                      onChange={(e) => setStockActual(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                    />
+                  </div>
+                )}
+
+                <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                  <span className="text-xs font-semibold text-slate-900">
+                    Visible y activo para venta
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={activo}
+                    onChange={(e) => setActivo(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  disabled={saving}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Guardando...
+                    </>
+                  ) : editingItem ? (
+                    'Guardar cambios'
+                  ) : (
+                    'Crear producto'
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -13,16 +13,37 @@ export type RolUsuario =
   | 'operativo'
   | 'contador';
 
-export type TipoCatalogoItem = 'producto' | 'servicio';
-
 export type EstadoOrden =
   | 'pendiente'
-  | 'en_proceso'
-  | 'lista'
-  | 'entregada'
-  | 'cancelada';
+  | 'en_preparacion'
+  | 'listo'
+  | 'entregado';
+
+export type MetodoPago = 'efectivo' | 'transferencia' | 'tarjeta';
+
+export type EstatusPagoOrden = 'pagado' | 'pendiente' | 'anticipo';
 
 export type TipoMovimientoFinanciero = 'ingreso' | 'egreso';
+
+export interface OrdenItemDetalle {
+  item_id: string;
+  nombre: string;
+  precio: number;
+  cantidad: number;
+  subtotal: number;
+}
+
+export interface DatosCobroEmpresa {
+  banco?: string;
+  clabe?: string;
+  titular?: string;
+}
+
+export interface DatosFiscalesEmpresa {
+  rfc?: string;
+  razon_social?: string;
+  regimen?: string;
+}
 
 export interface Database {
   public: {
@@ -33,6 +54,7 @@ export interface Database {
           nombre: string;
           slug: string;
           giro: string | null;
+          datos_cobro: Json;
           datos_fiscales: Json;
           bloques_activos: Json;
           activa: boolean;
@@ -44,6 +66,7 @@ export interface Database {
           nombre: string;
           slug: string;
           giro?: string | null;
+          datos_cobro?: Json;
           datos_fiscales?: Json;
           bloques_activos?: Json;
           activa?: boolean;
@@ -55,6 +78,7 @@ export interface Database {
           nombre?: string;
           slug?: string;
           giro?: string | null;
+          datos_cobro?: Json;
           datos_fiscales?: Json;
           bloques_activos?: Json;
           activa?: boolean;
@@ -111,48 +135,42 @@ export interface Database {
         Row: {
           id: string;
           empresa_id: string;
-          tipo: TipoCatalogoItem;
-          codigo: string | null;
           nombre: string;
           descripcion: string | null;
-          precio_unitario: number;
-          tasa_iva: number;
-          unidad: string | null;
-          stock: number | null;
+          categoria: string | null;
+          precio: number;
+          costo_insumo: number;
+          controlar_stock: boolean;
+          stock_actual: number;
           activo: boolean;
-          metadata: Json;
-          created_at: string;
-          updated_at: string;
+          created_at?: string;
+          updated_at?: string;
         };
         Insert: {
           id?: string;
           empresa_id: string;
-          tipo?: TipoCatalogoItem;
-          codigo?: string | null;
           nombre: string;
           descripcion?: string | null;
-          precio_unitario: number;
-          tasa_iva?: number;
-          unidad?: string | null;
-          stock?: number | null;
+          categoria?: string | null;
+          precio: number;
+          costo_insumo?: number;
+          controlar_stock?: boolean;
+          stock_actual?: number;
           activo?: boolean;
-          metadata?: Json;
           created_at?: string;
           updated_at?: string;
         };
         Update: {
           id?: string;
           empresa_id?: string;
-          tipo?: TipoCatalogoItem;
-          codigo?: string | null;
           nombre?: string;
           descripcion?: string | null;
-          precio_unitario?: number;
-          tasa_iva?: number;
-          unidad?: string | null;
-          stock?: number | null;
+          categoria?: string | null;
+          precio?: number;
+          costo_insumo?: number;
+          controlar_stock?: boolean;
+          stock_actual?: number;
           activo?: boolean;
-          metadata?: Json;
           created_at?: string;
           updated_at?: string;
         };
@@ -170,29 +188,29 @@ export interface Database {
         Row: {
           id: string;
           empresa_id: string;
-          folio: string;
+          folio_ticket: string;
           estado: EstadoOrden;
           cliente_nombre: string | null;
           cliente_celular: string | null;
+          metodo_pago: MetodoPago;
+          estatus_pago: EstatusPagoOrden;
           items: Json;
-          subtotal: number;
-          iva: number;
           total: number;
           notas: string | null;
           creado_por: string | null;
           created_at: string;
-          updated_at: string;
+          updated_at?: string;
         };
         Insert: {
           id?: string;
           empresa_id: string;
-          folio: string;
+          folio_ticket: string;
           estado?: EstadoOrden;
           cliente_nombre?: string | null;
           cliente_celular?: string | null;
+          metodo_pago?: MetodoPago;
+          estatus_pago?: EstatusPagoOrden;
           items?: Json;
-          subtotal?: number;
-          iva?: number;
           total?: number;
           notas?: string | null;
           creado_por?: string | null;
@@ -202,13 +220,13 @@ export interface Database {
         Update: {
           id?: string;
           empresa_id?: string;
-          folio?: string;
+          folio_ticket?: string;
           estado?: EstadoOrden;
           cliente_nombre?: string | null;
           cliente_celular?: string | null;
+          metodo_pago?: MetodoPago;
+          estatus_pago?: EstatusPagoOrden;
           items?: Json;
-          subtotal?: number;
-          iva?: number;
           total?: number;
           notas?: string | null;
           creado_por?: string | null;
@@ -238,14 +256,13 @@ export interface Database {
           empresa_id: string;
           orden_id: string | null;
           tipo: TipoMovimientoFinanciero;
+          categoria_contable: string | null;
           concepto: string;
-          categoria: string | null;
-          metodo_pago: string | null;
           monto: number;
-          iva_incluido: boolean;
-          comprobante_url: string | null;
+          metodo: MetodoPago;
+          es_deducible: boolean;
           registrado_por: string | null;
-          fecha_movimiento: string;
+          fecha_movimiento?: string;
           created_at: string;
         };
         Insert: {
@@ -253,12 +270,11 @@ export interface Database {
           empresa_id: string;
           orden_id?: string | null;
           tipo: TipoMovimientoFinanciero;
+          categoria_contable?: string | null;
           concepto: string;
-          categoria?: string | null;
-          metodo_pago?: string | null;
           monto: number;
-          iva_incluido?: boolean;
-          comprobante_url?: string | null;
+          metodo?: MetodoPago;
+          es_deducible?: boolean;
           registrado_por?: string | null;
           fecha_movimiento?: string;
           created_at?: string;
@@ -268,12 +284,11 @@ export interface Database {
           empresa_id?: string;
           orden_id?: string | null;
           tipo?: TipoMovimientoFinanciero;
+          categoria_contable?: string | null;
           concepto?: string;
-          categoria?: string | null;
-          metodo_pago?: string | null;
           monto?: number;
-          iva_incluido?: boolean;
-          comprobante_url?: string | null;
+          metodo?: MetodoPago;
+          es_deducible?: boolean;
           registrado_por?: string | null;
           fecha_movimiento?: string;
           created_at?: string;
@@ -322,10 +337,23 @@ export interface Database {
           slug: string;
         };
       };
+      crear_empleado_empresa: {
+        Args: {
+          p_nombre: string;
+          p_celular: string;
+          p_rol: string;
+        };
+        Returns: {
+          empleado_id: string;
+          empresa_id: string;
+          celular: string;
+          rol: string;
+          password_temporal: string;
+        };
+      };
     };
     Enums: {
       rol_usuario: RolUsuario;
-      tipo_catalogo_item: TipoCatalogoItem;
       estado_orden: EstadoOrden;
       tipo_movimiento_financiero: TipoMovimientoFinanciero;
     };

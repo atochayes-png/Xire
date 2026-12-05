@@ -1,0 +1,350 @@
+import { useMemo, useState } from 'react';
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  Check,
+  Clock,
+  Copy,
+  ExternalLink,
+  MessageCircle,
+  Plus,
+  ShoppingBag,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react';
+import { esHoyLocal, formatearFechaHora, formatearMonedaMXN } from '@/lib/format';
+import type {
+  Empresa,
+  MovimientoFinanciero,
+  Orden,
+  PerfilUsuario,
+} from '@/types/database';
+import type { PanelSectionId } from './types';
+
+interface InicioSectionProps {
+  empresa: Empresa;
+  perfil: PerfilUsuario;
+  ordenes: Orden[];
+  movimientos: MovimientoFinanciero[];
+  onNavigate: (section: PanelSectionId) => void;
+}
+
+const ESTADO_BADGE: Record<Orden['estado'], { label: string; className: string }> = {
+  pendiente: {
+    label: 'Pendiente',
+    className: 'bg-amber-50 text-amber-700 border-amber-200',
+  },
+  en_preparacion: {
+    label: 'En preparación',
+    className: 'bg-sky-50 text-sky-700 border-sky-200',
+  },
+  listo: {
+    label: 'Listo',
+    className: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  entregado: {
+    label: 'Entregado',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+};
+
+export function InicioSection({
+  empresa,
+  perfil,
+  ordenes,
+  movimientos,
+  onNavigate,
+}: InicioSectionProps) {
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const publicPath = `/negocio/${empresa.slug}`;
+  const publicUrl = `${window.location.origin}${publicPath}`;
+
+  const kpis = useMemo(() => {
+    let ventasDia = 0;
+    let egresosDia = 0;
+
+    for (const mov of movimientos) {
+      const fechaRef = mov.fecha_movimiento ?? mov.created_at;
+      if (!esHoyLocal(fechaRef)) continue;
+      const monto = Number(mov.monto) || 0;
+      if (mov.tipo === 'ingreso') {
+        ventasDia += monto;
+      } else if (mov.tipo === 'egreso') {
+        egresosDia += monto;
+      }
+    }
+
+    const ordenesActivas = ordenes.filter((o) => o.estado !== 'entregado');
+    const ordenesHoyCount = ordenes.filter((o) => esHoyLocal(o.created_at)).length;
+
+    return {
+      ventasDia,
+      egresosDia,
+      balanceNeto: ventasDia - egresosDia,
+      ordenesActivasCount: ordenesActivas.length,
+      ordenesActivasPreview: ordenesActivas.slice(0, 5),
+      ordenesHoyCount,
+    };
+  }, [movimientos, ordenes]);
+
+  async function handleCopyUrl() {
+    try {
+      await navigator.clipboard.writeText(publicUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // Fallback silencioso si el navegador restringe el portapapeles
+    }
+  }
+
+  const whatsappShareHref = `https://wa.me/?text=${encodeURIComponent(
+    `¡Hola! Conoce el catálogo y haz tu pedido en *${empresa.nombre}* aquí:\n${publicUrl}`
+  )}`;
+
+  const puedeVerFinanzas =
+    perfil.rol === 'dueno' ||
+    perfil.rol === 'admin' ||
+    perfil.rol === 'contador';
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900">
+            Hola, {perfil.nombre.split(' ')[0]}
+          </h2>
+          <p className="text-sm text-slate-500">
+            Resumen operativo de hoy en{' '}
+            <span className="font-medium text-slate-700">{empresa.nombre}</span>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('ordenes')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+            Nueva orden / POS
+          </button>
+          {puedeVerFinanzas && (
+            <button
+              type="button"
+              onClick={() => onNavigate('finanzas')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              <Wallet className="h-4 w-4 text-sky-600" />
+              Finanzas
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* KPIs */}
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Ventas del día
+            </span>
+            <span className="rounded-lg bg-emerald-50 p-1.5 text-emerald-600">
+              <ArrowUpRight className="h-4 w-4" />
+            </span>
+          </div>
+          <p className="mt-3 text-2xl font-bold text-slate-900">
+            {formatearMonedaMXN(kpis.ventasDia)}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            {kpis.ordenesHoyCount} {kpis.ordenesHoyCount === 1 ? 'orden' : 'órdenes'} registradas hoy
+          </p>
+        </article>
+
+        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Egresos del día
+            </span>
+            <span className="rounded-lg bg-rose-50 p-1.5 text-rose-600">
+              <ArrowDownRight className="h-4 w-4" />
+            </span>
+          </div>
+          <p className="mt-3 text-2xl font-bold text-slate-900">
+            {formatearMonedaMXN(kpis.egresosDia)}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Gastos y salidas de hoy</p>
+        </article>
+
+        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Balance neto (hoy)
+            </span>
+            <span className="rounded-lg bg-sky-50 p-1.5 text-sky-600">
+              <TrendingUp className="h-4 w-4" />
+            </span>
+          </div>
+          <p
+            className={`mt-3 text-2xl font-bold ${
+              kpis.balanceNeto >= 0 ? 'text-emerald-700' : 'text-rose-700'
+            }`}
+          >
+            {formatearMonedaMXN(kpis.balanceNeto)}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Ingresos menos egresos</p>
+        </article>
+
+        <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Órdenes activas
+            </span>
+            <span className="rounded-lg bg-amber-50 p-1.5 text-amber-600">
+              <Clock className="h-4 w-4" />
+            </span>
+          </div>
+          <p className="mt-3 text-2xl font-bold text-slate-900">
+            {kpis.ordenesActivasCount}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Pendientes, en preparación o listas
+          </p>
+        </article>
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-5">
+        {/* Tarjeta rápida de enlace público */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-700">
+                Tu tienda pública
+              </span>
+              <h3 className="mt-2 text-base font-bold text-slate-900">
+                Comparte tu enlace XIRE
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Envía tu catálogo digital por WhatsApp para recibir pedidos y mostrar tus productos.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+            <p className="truncate font-mono text-xs font-medium text-slate-700">
+              {publicPath}
+            </p>
+          </div>
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyUrl()}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+            >
+              {copiedUrl ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  Enlace copiado
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  Copiar enlace
+                </>
+              )}
+            </button>
+
+            <a
+              href={whatsappShareHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              WhatsApp
+            </a>
+
+            <a
+              href={publicPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+              title="Abrir en pestaña nueva"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Abrir
+            </a>
+          </div>
+        </section>
+
+        {/* Órdenes activas recientes */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <ShoppingBag className="h-4 w-4 text-sky-600" />
+              <h3 className="text-base font-bold text-slate-900">
+                Órdenes activas en curso
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('ordenes')}
+              className="text-xs font-semibold text-sky-600 hover:text-sky-700"
+            >
+              Ver todas
+            </button>
+          </div>
+
+          {kpis.ordenesActivasPreview.length === 0 ? (
+            <div className="mt-6 rounded-xl border border-dashed border-slate-200 py-8 text-center">
+              <p className="text-sm font-medium text-slate-600">
+                No hay órdenes pendientes en este momento
+              </p>
+              <p className="mt-1 text-xs text-slate-400">
+                Crea una venta rápida desde Órdenes y POS.
+              </p>
+            </div>
+          ) : (
+            <ul className="mt-4 divide-y divide-slate-100">
+              {kpis.ordenesActivasPreview.map((orden) => {
+                const badge = ESTADO_BADGE[orden.estado] ?? ESTADO_BADGE.pendiente;
+                return (
+                  <li
+                    key={orden.id}
+                    className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-slate-900">
+                          {orden.folio_ticket}
+                        </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-xs text-slate-500">
+                        {orden.cliente_nombre || 'Cliente mostrador'} ·{' '}
+                        {formatearFechaHora(orden.created_at)}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-sm font-bold text-slate-900">
+                        {formatearMonedaMXN(orden.total)}
+                      </p>
+                      <p className="text-[11px] capitalize text-slate-500">
+                        {orden.estatus_pago} · {orden.metodo_pago}
+                      </p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

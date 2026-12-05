@@ -1,44 +1,562 @@
-import { LayoutDashboard, LogOut } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ExternalLink,
+  LayoutDashboard,
+  Loader2,
+  LogOut,
+  Menu,
+  MoreHorizontal,
+  Package,
+  RefreshCw,
+  Settings,
+  ShoppingBag,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatearCelularMX } from '@/lib/phone';
+import { supabase } from '@/lib/supabase';
+import type {
+  CatalogoItem,
+  Empresa,
+  MovimientoFinanciero,
+  Orden,
+  PerfilUsuario,
+} from '@/types/database';
+import { CatalogoSection } from './CatalogoSection';
+import { ConfiguracionSection } from './ConfiguracionSection';
+import { EquipoSection } from './EquipoSection';
+import { FinanzasSection } from './FinanzasSection';
+import { InicioSection } from './InicioSection';
+import { OrdenesSection } from './OrdenesSection';
+import {
+  canAccessSection,
+  PANEL_NAV_ITEMS,
+  ROL_LABELS,
+  type PanelSectionId,
+} from './types';
+
+const SECTION_ICONS: Record<PanelSectionId, typeof LayoutDashboard> = {
+  inicio: LayoutDashboard,
+  ordenes: ShoppingBag,
+  catalogo: Package,
+  finanzas: Wallet,
+  equipo: Users,
+  configuracion: Settings,
+};
 
 export function PanelPage() {
   const { perfil, signOut } = useAuth();
 
-  return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
-      <section className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 text-slate-900">
-            <LayoutDashboard className="h-6 w-6 text-sky-600" />
-            <h1 className="text-xl font-semibold">Panel Operativo</h1>
-          </div>
+  const [activeSection, setActiveSection] = useState<PanelSectionId>('inicio');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const [empresa, setEmpresa] = useState<Empresa | null>(null);
+  const [catalogo, setCatalogo] = useState<CatalogoItem[]>([]);
+  const [ordenes, setOrdenes] = useState<Orden[]>([]);
+  const [movimientos, setMovimientos] = useState<MovimientoFinanciero[]>([]);
+  const [equipo, setEquipo] = useState<PerfilUsuario[]>([]);
+
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const empresaId = perfil?.empresa_id ?? null;
+
+  const navItems = useMemo(() => {
+    if (!perfil) return [];
+    return PANEL_NAV_ITEMS.filter((item) =>
+      item.allowedRoles.includes(perfil.rol)
+    );
+  }, [perfil]);
+
+  useEffect(() => {
+    if (perfil && !canAccessSection(perfil.rol, activeSection)) {
+      setActiveSection('inicio');
+    }
+  }, [activeSection, perfil]);
+
+  const loadPanelData = useCallback(
+    async (isBackgroundRefresh = false) => {
+      if (!empresaId) {
+        setLoading(false);
+        return;
+      }
+
+      if (isBackgroundRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setErrorMsg(null);
+
+      const [empresaRes, catalogoRes, ordenesRes, movimientosRes, equipoRes] =
+        await Promise.all([
+          supabase
+            .from('empresas')
+            .select('*')
+            .eq('id', empresaId)
+            .single(),
+          supabase
+            .from('catalogo_items')
+            .select('*')
+            .eq('empresa_id', empresaId)
+            .order('nombre', { ascending: true }),
+          supabase
+            .from('ordenes')
+            .select('*')
+            .eq('empresa_id', empresaId)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('movimientos_financieros')
+            .select('*')
+            .eq('empresa_id', empresaId)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('perfiles_usuarios')
+            .select('*')
+            .eq('empresa_id', empresaId)
+            .order('created_at', { ascending: true }),
+        ]);
+
+      const errors: string[] = [];
+
+      if (empresaRes.error) {
+        errors.push(`Empresa: ${empresaRes.error.message}`);
+      } else {
+        setEmpresa(empresaRes.data);
+      }
+
+      if (catalogoRes.error) {
+        errors.push(`Catálogo: ${catalogoRes.error.message}`);
+      } else {
+        setCatalogo(catalogoRes.data ?? []);
+      }
+
+      if (ordenesRes.error) {
+        errors.push(`Órdenes: ${ordenesRes.error.message}`);
+      } else {
+        setOrdenes(ordenesRes.data ?? []);
+      }
+
+      if (movimientosRes.error) {
+        errors.push(`Finanzas: ${movimientosRes.error.message}`);
+      } else {
+        setMovimientos(movimientosRes.data ?? []);
+      }
+
+      if (!equipoRes.error) {
+        setEquipo(equipoRes.data ?? []);
+      }
+
+      if (errors.length > 0) {
+        setErrorMsg(errors.join(' · '));
+      }
+
+      setLoading(false);
+      setRefreshing(false);
+    },
+    [empresaId]
+  );
+
+  useEffect(() => {
+    void loadPanelData(false);
+  }, [loadPanelData]);
+
+  function handleNavigate(section: PanelSectionId) {
+    setActiveSection(section);
+    setDrawerOpen(false);
+  }
+
+  if (!perfil) {
+    return null;
+  }
+
+  if (!perfil.activo) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+        <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+          <AlertCircle className="mx-auto h-10 w-10 text-rose-500" />
+          <h1 className="mt-4 text-lg font-bold text-slate-900">
+            Acceso desactivado
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Tu usuario se encuentra suspendido temporalmente. Contacta al dueño de tu empresa.
+          </p>
           <button
             type="button"
             onClick={() => void signOut()}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="mt-6 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
           >
-            <LogOut className="h-3.5 w-3.5" />
-            Salir
+            <LogOut className="h-4 w-4" />
+            Cerrar sesión
           </button>
+        </section>
+      </main>
+    );
+  }
+
+  if (!empresaId) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+        <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+          <AlertCircle className="mx-auto h-10 w-10 text-amber-500" />
+          <h1 className="mt-4 text-lg font-bold text-slate-900">
+            Sin empresa asignada
+          </h1>
+          <p className="mt-2 text-sm text-slate-600">
+            Tu cuenta no está vinculada a ninguna empresa en XIRE. Contacta al administrador.
+          </p>
+          <button
+            type="button"
+            onClick={() => void signOut()}
+            className="mt-6 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+          >
+            <LogOut className="h-4 w-4" />
+            Cerrar sesión
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  if (loading && !empresa) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50">
+        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-600">
+          <Loader2 className="h-5 w-5 animate-spin text-sky-600" />
+          <span>Cargando panel operativo...</span>
         </div>
-        <p className="mt-3 text-sm text-slate-600">
-          Esqueleto base del panel dinámico para Dueño, Admin, Operativo y
-          Contador.
-        </p>
-        {perfil && (
-          <div className="mt-4 rounded-xl bg-slate-100 p-3.5 text-xs text-slate-700">
-            <p>
-              <span className="font-semibold">Usuario:</span> {perfil.nombre}
+      </main>
+    );
+  }
+
+  const publicHref = empresa ? `/negocio/${empresa.slug}` : '#';
+  const mobileBottomItems = navItems.slice(0, 4);
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col bg-white">
+      {/* Brand + Empresa */}
+      <div className="border-b border-slate-200 p-4">
+        <div className="flex items-center gap-3">
+          <img
+            src="/xire-logo.png"
+            alt="XIRE"
+            className="h-10 w-10 shrink-0 rounded-xl object-contain"
+          />
+          <div className="min-w-0">
+            <span className="inline-block rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-700">
+              XIRE 2.0
+            </span>
+            <h1 className="mt-0.5 truncate text-sm font-bold text-slate-900">
+              {empresa?.nombre ?? 'Mi Negocio'}
+            </h1>
+            {empresa?.giro && (
+              <p className="truncate text-[11px] text-slate-500">
+                {empresa.giro}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {empresa && (
+          <a
+            href={publicHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+          >
+            <ExternalLink className="h-3.5 w-3.5 text-sky-600" />
+            Abrir tienda pública
+          </a>
+        )}
+      </div>
+
+      {/* Navegación */}
+      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+        {navItems.map((item) => {
+          const Icon = SECTION_ICONS[item.id];
+          const isActive = activeSection === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleNavigate(item.id)}
+              className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
+                isActive
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Icon
+                className={`h-4 w-4 shrink-0 ${
+                  isActive ? 'text-sky-400' : 'text-slate-400'
+                }`}
+              />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Usuario y Salir */}
+      <div className="border-t border-slate-200 p-4">
+        <div className="rounded-xl bg-slate-50 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="truncate text-xs font-bold text-slate-900">
+              {perfil.nombre}
             </p>
-            <p className="mt-1">
-              <span className="font-semibold">Rol:</span> {perfil.rol} ·{' '}
-              <span className="font-semibold">Celular:</span>{' '}
-              {formatearCelularMX(perfil.celular)}
+            <span className="shrink-0 rounded-md bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200">
+              {ROL_LABELS[perfil.rol]}
+            </span>
+          </div>
+          <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+            {formatearCelularMX(perfil.celular)}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          Cerrar sesión
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-20 lg:pb-0">
+      {/* Sidebar Desktop */}
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:flex lg:w-64 lg:flex-col lg:border-r lg:border-slate-200">
+        {sidebarContent}
+      </aside>
+
+      {/* Header Móvil */}
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="rounded-xl border border-slate-200 p-2 text-slate-700 hover:bg-slate-50"
+            aria-label="Abrir menú"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+          <img
+            src="/xire-logo.png"
+            alt="XIRE"
+            className="h-8 w-8 shrink-0 rounded-lg object-contain"
+          />
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold text-slate-900">
+              {empresa?.nombre ?? 'XIRE 2.0'}
+            </p>
+            <p className="text-[10px] font-medium text-slate-500">
+              {ROL_LABELS[perfil.rol]}
             </p>
           </div>
-        )}
-      </section>
-    </main>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadPanelData(true)}
+            disabled={refreshing}
+            className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 disabled:opacity-60"
+            aria-label="Actualizar datos"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`}
+            />
+          </button>
+          {empresa && (
+            <a
+              href={publicHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Tienda
+            </a>
+          )}
+        </div>
+      </header>
+
+      {/* Drawer Móvil */}
+      {drawerOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="fixed inset-0 bg-slate-900/50"
+            onClick={() => setDrawerOpen(false)}
+          />
+          <div className="relative z-10 flex w-72 max-w-[85vw] flex-col bg-white shadow-xl">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(false)}
+              className="absolute top-3 right-3 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              aria-label="Cerrar menú"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            {sidebarContent}
+          </div>
+        </div>
+      )}
+
+      {/* Contenido Principal */}
+      <div className="lg:pl-64">
+        {/* Barra superior desktop */}
+        <div className="hidden border-b border-slate-200 bg-white/90 px-6 py-3 backdrop-blur-xs lg:flex lg:items-center lg:justify-between">
+          <p className="text-xs font-medium text-slate-500">
+            Panel Operativo ·{' '}
+            <span className="font-semibold text-slate-800">
+              {PANEL_NAV_ITEMS.find((i) => i.id === activeSection)?.label}
+            </span>
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadPanelData(true)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+            />
+            Actualizar datos
+          </button>
+        </div>
+
+        <main className="mx-auto max-w-6xl space-y-5 px-4 py-5 sm:px-6 lg:py-6">
+          {empresa && !empresa.activa && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                Tu empresa se encuentra suspendida temporalmente. Contacta al equipo de XIRE para reactivar tu servicio.
+              </span>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-700">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadPanelData(true)}
+                className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-50"
+              >
+                Reintentar
+              </button>
+            </div>
+          )}
+
+          {empresa && activeSection === 'inicio' && (
+            <InicioSection
+              empresa={empresa}
+              perfil={perfil}
+              ordenes={ordenes}
+              movimientos={movimientos}
+              onNavigate={handleNavigate}
+            />
+          )}
+
+          {activeSection === 'ordenes' && (
+            <OrdenesSection
+              empresaId={empresaId}
+              perfil={perfil}
+              catalogo={catalogo}
+              ordenes={ordenes}
+              onRefreshData={() => loadPanelData(true)}
+            />
+          )}
+
+          {activeSection === 'catalogo' && (
+            <CatalogoSection
+              empresaId={empresaId}
+              perfil={perfil}
+              catalogo={catalogo}
+              onRefreshData={() => loadPanelData(true)}
+            />
+          )}
+
+          {activeSection === 'finanzas' && (
+            <FinanzasSection
+              empresaId={empresaId}
+              perfil={perfil}
+              movimientos={movimientos}
+              onRefreshData={() => loadPanelData(true)}
+            />
+          )}
+
+          {empresa && activeSection === 'equipo' && (
+            <EquipoSection
+              empresa={empresa}
+              perfil={perfil}
+              equipo={equipo}
+              onRefreshData={() => loadPanelData(true)}
+            />
+          )}
+
+          {empresa && activeSection === 'configuracion' && (
+            <ConfiguracionSection
+              empresa={empresa}
+              perfil={perfil}
+              onRefreshData={() => loadPanelData(true)}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Menú inferior móvil */}
+      <nav
+        aria-label="Navegación móvil"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-xs lg:hidden"
+      >
+        <div
+          className="grid"
+          style={{
+            gridTemplateColumns: `repeat(${mobileBottomItems.length + 1}, minmax(0, 1fr))`,
+          }}
+        >
+          {mobileBottomItems.map((item) => {
+            const Icon = SECTION_ICONS[item.id];
+            const isActive = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavigate(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium ${
+                  isActive ? 'text-sky-600' : 'text-slate-500'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                <span className="truncate">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium ${
+              activeSection === 'equipo' || activeSection === 'configuracion'
+                ? 'text-sky-600'
+                : 'text-slate-500'
+            }`}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+            <span>Más</span>
+          </button>
+        </div>
+      </nav>
+    </div>
   );
 }
