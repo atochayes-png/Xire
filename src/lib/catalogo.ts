@@ -94,6 +94,26 @@ export function buildAtributosExtraConVariantes(
   return base as Json;
 }
 
+export function isControlarInventarioItem(
+  item: Pick<CatalogoItem, 'controlar_stock' | 'controlar_inventario'>
+): boolean {
+  return Boolean(item.controlar_inventario ?? item.controlar_stock);
+}
+
+export function getStockMinimoItem(
+  item: Pick<CatalogoItem, 'stock_minimo'>
+): number {
+  const n = Number(item.stock_minimo);
+  return Number.isFinite(n) && n >= 0 ? n : 3;
+}
+
+export function getUnidadMedidaItem(
+  item: Pick<CatalogoItem, 'unidad_medida'>
+): string {
+  const u = typeof item.unidad_medida === 'string' ? item.unidad_medida.trim() : '';
+  return u || 'piezas';
+}
+
 export function getPrecioYVariantesItem(
   item: Pick<CatalogoItem, 'precio' | 'atributos_extra'>
 ): {

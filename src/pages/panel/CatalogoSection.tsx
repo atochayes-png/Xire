@@ -44,6 +44,9 @@ import { renderPdfFirstPageToPngBlob } from '@/lib/pdfCover';
 import {
   buildAtributosExtraConVariantes,
   getPrecioYVariantesItem,
+  getStockMinimoItem,
+  getUnidadMedidaItem,
+  isControlarInventarioItem,
   parseVariantesCatalogo,
 } from '@/lib/catalogo';
 import { formatearMonedaMXN } from '@/lib/format';
@@ -159,6 +162,8 @@ export function CatalogoSection({
   const [costoInsumo, setCostoInsumo] = useState('0');
   const [controlarStock, setControlarStock] = useState(false);
   const [stockActual, setStockActual] = useState('0');
+  const [stockMinimo, setStockMinimo] = useState('3');
+  const [unidadMedida, setUnidadMedida] = useState('piezas');
   const [activo, setActivo] = useState(true);
   const [variantesForm, setVariantesForm] = useState<
     { uid: string; etiqueta: string; precio: string }[]
@@ -225,6 +230,8 @@ export function CatalogoSection({
     setCostoInsumo('0');
     setControlarStock(false);
     setStockActual('0');
+    setStockMinimo('3');
+    setUnidadMedida('piezas');
     setActivo(true);
     setVariantesForm([]);
     setModalOpen(true);
@@ -239,8 +246,10 @@ export function CatalogoSection({
     setImagenUrl(item.imagen_url ?? '');
     setPrecio(String(item.precio));
     setCostoInsumo(String(item.costo_insumo ?? 0));
-    setControlarStock(Boolean(item.controlar_stock));
+    setControlarStock(isControlarInventarioItem(item));
     setStockActual(String(item.stock_actual ?? 0));
+    setStockMinimo(String(getStockMinimoItem(item)));
+    setUnidadMedida(getUnidadMedidaItem(item));
     setActivo(Boolean(item.activo));
     const existingVars = parseVariantesCatalogo(item.atributos_extra);
     setVariantesForm(
@@ -291,7 +300,15 @@ export function CatalogoSection({
     const cleanCategoria = categoria.trim() || 'General';
     const numPrecio = precio.trim() === '' ? 0 : Number(precio);
     const numCosto = Number(costoInsumo || 0);
-    const numStock = Math.max(0, Math.floor(Number(stockActual || 0)));
+    const numStock = Math.max(
+      0,
+      Math.round(Number(stockActual || 0) * 100) / 100
+    );
+    const numStockMinimo = Math.max(
+      0,
+      Math.round(Number(stockMinimo === '' ? 3 : stockMinimo) * 100) / 100
+    );
+    const cleanUnidad = unidadMedida.trim() || 'piezas';
 
     if (!cleanNombre) {
       setFormError('El nombre del producto o servicio es obligatorio.');
@@ -347,7 +364,10 @@ export function CatalogoSection({
       precio: precioFinal,
       costo_insumo: numCosto,
       controlar_stock: controlarStock,
+      controlar_inventario: controlarStock,
       stock_actual: controlarStock ? numStock : 0,
+      stock_minimo: numStockMinimo,
+      unidad_medida: cleanUnidad,
       atributos_extra: buildAtributosExtraConVariantes(
         editingItem?.atributos_extra ?? null,
         variantesLimpias
@@ -1385,18 +1405,30 @@ export function CatalogoSection({
                         </p>
                       </td>
                       <td className="px-5 py-3.5 text-xs">
-                        {item.controlar_stock ? (
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 font-semibold ${
-                              item.stock_actual <= 0
-                                ? 'bg-rose-50 text-rose-700'
-                                : item.stock_actual <= 5
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-emerald-50 text-emerald-700'
-                            }`}
-                          >
-                            {item.stock_actual} uds.
-                          </span>
+                        {isControlarInventarioItem(item) ? (
+                          (() => {
+                            const stockMin = getStockMinimoItem(item);
+                            const unidad = getUnidadMedidaItem(item);
+                            const stockVal = Number(item.stock_actual ?? 0);
+                            return (
+                              <div className="space-y-0.5">
+                                <span
+                                  className={`inline-block rounded-full px-2.5 py-0.5 font-semibold ${
+                                    stockVal <= 0
+                                      ? 'bg-rose-50 text-rose-700'
+                                      : stockVal <= stockMin
+                                        ? 'bg-amber-50 text-amber-700'
+                                        : 'bg-emerald-50 text-emerald-700'
+                                  }`}
+                                >
+                                  {stockVal} {unidad}
+                                </span>
+                                <p className="text-[10px] text-slate-400">
+                                  Mín: {stockMin} {unidad}
+                                </p>
+                              </div>
+                            );
+                          })()
                         ) : (
                           <span className="text-slate-400">Sin control</span>
                         )}
@@ -1895,10 +1927,10 @@ export function CatalogoSection({
                 <label className="flex cursor-pointer items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-semibold text-slate-900">
-                      Controlar inventario (stock)
+                      Controlar inventario
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Descuenta existencias automáticamente al crear órdenes en POS.
+                      Descuenta existencias automáticamente al cerrar ventas y avisa al llegar al stock mínimo.
                     </p>
                   </div>
                   <input
@@ -1910,18 +1942,48 @@ export function CatalogoSection({
                 </label>
 
                 {controlarStock && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700">
-                      Stock actual (unidades)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={stockActual}
-                      onChange={(e) => setStockActual(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                    />
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Stock actual
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={stockActual}
+                        onChange={(e) => setStockActual(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Stock mínimo (alerta)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={stockMinimo}
+                        onChange={(e) => setStockMinimo(e.target.value)}
+                        placeholder="3"
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Unidad
+                      </label>
+                      <select
+                        value={unidadMedida}
+                        onChange={(e) => setUnidadMedida(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                      >
+                        <option value="piezas">Piezas</option>
+                        <option value="litros">Litros</option>
+                        <option value="kg">Kilogramos (kg)</option>
+                      </select>
+                    </div>
                   </div>
                 )}
 

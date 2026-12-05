@@ -4,8 +4,12 @@ import {
   type DatosCobroParsed,
   type IdentidadVisualParsed,
 } from '@/lib/branding';
-import { getPrecioYVariantesItem } from '@/lib/catalogo';
-import { formatearMonedaMXN } from '@/lib/format';
+import {
+  getPrecioYVariantesItem,
+  getUnidadMedidaItem,
+  isControlarInventarioItem,
+} from '@/lib/catalogo';
+import { fechaLocalHoyInput, formatearMonedaMXN } from '@/lib/format';
 import {
   generarTextoResumenHorarios,
   obtenerEstadoHorarioEnVivo,
@@ -53,6 +57,47 @@ export interface AsistenteProductoMatch {
   agotado: boolean;
 }
 
+export interface XireActionItem {
+  id?: string;
+  nombre: string;
+  cantidad: number;
+  precio: number;
+}
+
+export interface XireActionPayload {
+  tipo: 'ORDEN' | 'CITA';
+  cliente_nombre: string;
+  cliente_telefono?: string;
+  tipo_entrega: 'mostrador' | 'delivery' | 'cita';
+  direccion?: string;
+  hora_programada?: string;
+  metodo_pago?: string;
+  items: XireActionItem[];
+  total: number;
+}
+
+export interface AsistenteOrdenConfirmada {
+  folio: string;
+  clienteNombre: string;
+  detalle: string;
+  tipoEntrega: 'mostrador' | 'delivery' | 'cita';
+  direccion?: string;
+  horaProgramada?: string;
+  metodoPago: string;
+  total: number;
+  whatsappUrl: string;
+}
+
+export interface AsistenteCitaConfirmada {
+  folio: string;
+  clienteNombre: string;
+  servicioNombre: string;
+  fecha: string;
+  hora: string;
+  metodoPago?: string;
+  whatsappUrl: string;
+}
+
 export interface AsistenteReply {
   text: string;
   horarioEnVivo?: EstadoHorarioEnVivo;
@@ -62,6 +107,10 @@ export interface AsistenteReply {
   datosCobro?: DatosCobroParsed;
   suggestWhatsApp?: boolean;
   whatsappContextHint?: string;
+  action?: XireActionPayload | null;
+  ordenConfirmada?: AsistenteOrdenConfirmada;
+  citaConfirmada?: AsistenteCitaConfirmada;
+  actionError?: string;
 }
 
 export interface AsistenteContext {
@@ -492,7 +541,7 @@ function buscarProductosEnCatalogo(
   return scored.slice(0, 5).map(({ item }) => {
     const { precioBase, tieneVariantes, variantes } =
       getPrecioYVariantesItem(item);
-    const agotado = item.controlar_stock && item.stock_actual <= 0;
+    const agotado = isControlarInventarioItem(item) && item.stock_actual <= 0;
     return {
       id: item.id,
       nombre: item.nombre,
@@ -1223,6 +1272,8 @@ export function buildChatXireContextPayload(params: {
   datosCobro: DatosCobroParsed;
   catalogo: CatalogoItem[];
   horariosEstructuradosOverride?: HorarioDiaConfig[];
+  agendaActiva?: boolean;
+  citasOcupadas?: { fecha: string; hora: string }[];
 }) {
   const {
     empresaNombre,
@@ -1231,18 +1282,28 @@ export function buildChatXireContextPayload(params: {
     datosCobro,
     catalogo,
     horariosEstructuradosOverride,
+    agendaActiva = false,
+    citasOcupadas = [],
   } = params;
   const entrenamiento = identidad.entrenamiento_asistente;
   const horariosInput =
     horariosEstructuradosOverride ?? entrenamiento.horarios_estructurados;
-  const horarioEnVivo = obtenerEstadoHorarioEnVivo(horariosInput);
+  const now = new Date();
+  const horarioEnVivo = obtenerEstadoHorarioEnVivo(horariosInput, now);
+  const fechaActualIso = fechaLocalHoyInput(now);
+  const horaActual24 = `${String(now.getHours()).padStart(2, '0')}:${String(
+    now.getMinutes()
+  ).padStart(2, '0')}`;
 
   const catalogoCompacto = catalogo.slice(0, 120).map((item) => {
     const { precioBase, tieneVariantes, variantes } =
       getPrecioYVariantesItem(item);
+    const controlaInv = isControlarInventarioItem(item);
     return {
+      id: item.id,
       nombre: item.nombre,
       categoria: item.categoria?.trim() || 'General',
+      precio: precioBase,
       precioTexto: tieneVariantes
         ? `Desde ${formatearMonedaMXN(precioBase)}`
         : formatearMonedaMXN(Number(item.precio) || 0),
@@ -1252,7 +1313,10 @@ export function buildChatXireContextPayload(params: {
             .join(' · ')
         : undefined,
       descripcion: item.descripcion?.trim() || undefined,
-      agotado: Boolean(item.controlar_stock && item.stock_actual <= 0),
+      controlar_inventario: controlaInv,
+      stock_actual: Number(item.stock_actual ?? 0),
+      unidad_medida: getUnidadMedidaItem(item),
+      agotado: Boolean(controlaInv && Number(item.stock_actual ?? 0) <= 0),
     };
   });
 
@@ -1263,6 +1327,10 @@ export function buildChatXireContextPayload(params: {
     maps_url: identidad.maps_url,
     whatsapp: identidad.whatsapp,
     mensaje_bienvenida: identidad.mensaje_bienvenida,
+    agendaActiva,
+    fechaActualIso,
+    horaActual24,
+    citasOcupadas,
     asistente: {
       nombre_asistente: entrenamiento.nombre_asistente,
       tono: entrenamiento.tono,

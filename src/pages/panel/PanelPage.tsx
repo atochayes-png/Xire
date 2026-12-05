@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CalendarDays,
+  Check,
   ExternalLink,
   LayoutDashboard,
   Loader2,
@@ -25,6 +27,7 @@ import {
 import { formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type {
+  AlertaInventario,
   CatalogoItem,
   Cita,
   Empresa,
@@ -68,12 +71,16 @@ export function PanelPage() {
   const [ordenes, setOrdenes] = useState<Orden[]>([]);
   const [citas, setCitas] = useState<Cita[]>([]);
   const [citasTableMissing, setCitasTableMissing] = useState(false);
+  const [alertasInventario, setAlertasInventario] = useState<AlertaInventario[]>([]);
+  const [dismissingAlertaId, setDismissingAlertaId] = useState<string | null>(null);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
   const [movimientos, setMovimientos] = useState<MovimientoFinanciero[]>([]);
   const [equipo, setEquipo] = useState<PerfilUsuario[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const realtimeDebounceRef = useRef<number | null>(null);
 
   const empresaId = perfil?.empresa_id ?? null;
 
@@ -134,6 +141,7 @@ export function PanelPage() {
         movimientosRes,
         equipoRes,
         citasRes,
+        alertasRes,
       ] = await Promise.all([
         supabase
           .from('empresas')
@@ -166,6 +174,12 @@ export function PanelPage() {
           .eq('empresa_id', empresaId)
           .order('fecha', { ascending: true })
           .order('hora', { ascending: true }),
+        supabase
+          .from('alertas_inventario')
+          .select('*')
+          .eq('empresa_id', empresaId)
+          .eq('leida', false)
+          .order('created_at', { ascending: false }),
       ]);
 
       const errors: string[] = [];
@@ -215,6 +229,10 @@ export function PanelPage() {
         setCitas(citasRes.data ?? []);
       }
 
+      if (!alertasRes.error) {
+        setAlertasInventario(alertasRes.data ?? []);
+      }
+
       if (errors.length > 0) {
         setErrorMsg(errors.join(' · '));
       }
@@ -228,6 +246,88 @@ export function PanelPage() {
   useEffect(() => {
     void loadPanelData(false);
   }, [loadPanelData]);
+
+  useEffect(() => {
+    if (!empresaId) return;
+
+    const triggerRefresh = () => {
+      if (realtimeDebounceRef.current) {
+        window.clearTimeout(realtimeDebounceRef.current);
+      }
+      realtimeDebounceRef.current = window.setTimeout(() => {
+        void loadPanelData(true);
+      }, 250);
+    };
+
+    const channel = supabase
+      .channel(`xire-panel-live-${empresaId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'ordenes',
+          filter: `empresa_id=eq.${empresaId}`,
+        },
+        triggerRefresh
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'alertas_inventario',
+          filter: `empresa_id=eq.${empresaId}`,
+        },
+        triggerRefresh
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'catalogo_items',
+          filter: `empresa_id=eq.${empresaId}`,
+        },
+        triggerRefresh
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'citas',
+          filter: `empresa_id=eq.${empresaId}`,
+        },
+        triggerRefresh
+      )
+      .subscribe((status) => {
+        setRealtimeConnected(status === 'SUBSCRIBED');
+      });
+
+    return () => {
+      if (realtimeDebounceRef.current) {
+        window.clearTimeout(realtimeDebounceRef.current);
+      }
+      void supabase.removeChannel(channel);
+      setRealtimeConnected(false);
+    };
+  }, [empresaId, loadPanelData]);
+
+  async function handleDismissAlerta(alertaId: string) {
+    if (!empresaId || dismissingAlertaId) return;
+    setDismissingAlertaId(alertaId);
+    const { error } = await supabase
+      .from('alertas_inventario')
+      .update({ leida: true })
+      .eq('id', alertaId)
+      .eq('empresa_id', empresaId);
+
+    if (!error) {
+      setAlertasInventario((prev) => prev.filter((a) => a.id !== alertaId));
+    }
+    setDismissingAlertaId(null);
+  }
 
   function handleNavigate(section: PanelSectionId) {
     setActiveSection(section);
@@ -516,6 +616,12 @@ export function PanelPage() {
                   {PANEL_NAV_ITEMS.find((i) => i.id === activeSection)?.label}
                 </span>
               </p>
+              {realtimeConnected && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                  En vivo
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -539,6 +645,58 @@ export function PanelPage() {
                 Tu empresa se encuentra suspendida temporalmente. Contacta al equipo de XIRE para reactivar tu servicio.
               </span>
             </div>
+          )}
+
+          {alertasInventario.length > 0 && (
+            <section
+              aria-label="Alertas de inventario crítico"
+              className="space-y-2.5 rounded-2xl border border-amber-300 bg-amber-50/95 p-4 shadow-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-amber-950">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                  <h3 className="text-xs font-bold uppercase tracking-wide">
+                    Alertas de inventario crítico ({alertasInventario.length})
+                  </h3>
+                </div>
+                {canAccessSection(perfil.rol, 'catalogo') &&
+                  activeSection !== 'catalogo' && (
+                    <button
+                      type="button"
+                      onClick={() => handleNavigate('catalogo')}
+                      className="text-xs font-semibold text-amber-900 underline decoration-amber-400 underline-offset-2 hover:text-amber-950"
+                    >
+                      Ir a Catálogo
+                    </button>
+                  )}
+              </div>
+
+              <ul className="space-y-2">
+                {alertasInventario.map((alerta) => (
+                  <li
+                    key={alerta.id}
+                    className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-white px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <p className="text-xs font-semibold text-slate-900">
+                      {alerta.mensaje}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={dismissingAlertaId === alerta.id}
+                      onClick={() => void handleDismissAlerta(alerta.id)}
+                      className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-950 transition hover:bg-amber-200 disabled:opacity-60"
+                    >
+                      {dismissingAlertaId === alerta.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Check className="h-3.5 w-3.5" />
+                      )}
+                      Entendido / Reabastecer
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           {errorMsg && (

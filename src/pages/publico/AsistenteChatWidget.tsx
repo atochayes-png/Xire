@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertCircle,
   Bot,
+  CalendarCheck2,
   Check,
+  CheckCircle2,
   Clock,
   Copy,
   Download,
@@ -22,9 +25,11 @@ import {
   buildSaludoInicialAsistente,
   detectarAdjuntosAsistente,
   generarRespuestaAsistente,
+  normalizarTextoAsistente,
   type AsistenteChipId,
   type AsistenteContext,
   type AsistenteReply,
+  type XireActionPayload,
 } from '@/lib/asistente';
 import {
   DEFAULT_ASISTENTE_NOMBRE,
@@ -32,8 +37,25 @@ import {
   type DatosCobroParsed,
   type IdentidadVisualParsed,
 } from '@/lib/branding';
-import { obtenerEstadoHorarioEnVivo } from '@/lib/horarios';
-import type { CatalogoItem, CatalogoVisualTipo } from '@/types/database';
+import { getPrecioYVariantesItem } from '@/lib/catalogo';
+import {
+  fechaLocalHoyInput,
+  formatearFechaCorta,
+  formatearMonedaMXN,
+  generarFolioTicket,
+} from '@/lib/format';
+import {
+  formatearHora12,
+  obtenerEstadoHorarioEnVivo,
+} from '@/lib/horarios';
+import { extraerDiezDigitosMX } from '@/lib/phone';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import type {
+  CatalogoItem,
+  CatalogoVisualTipo,
+  Json,
+  OrdenItemDetalle,
+} from '@/types/database';
 
 interface AsistenteChatWidgetProps {
   empresaId: string;
@@ -42,8 +64,10 @@ interface AsistenteChatWidgetProps {
   identidad: IdentidadVisualParsed;
   datosCobro: DatosCobroParsed;
   catalogo: CatalogoItem[];
+  agendaActiva?: boolean;
   hasStickyCartBar: boolean;
   hiddenByModal?: boolean;
+  onCatalogRefresh?: () => Promise<void>;
 }
 
 interface ChatMessage {
@@ -73,6 +97,79 @@ function buildDownloadHref(
   return `${url}${sep}download=${encodeURIComponent(`${safeBase}.${ext}`)}`;
 }
 
+function normalizarMetodoPagoAction(raw?: string): 'efectivo' | 'transferencia' {
+  const norm = normalizarTextoAsistente(raw ?? '');
+  if (norm.includes('transfer') || norm.includes('spei')) {
+    return 'transferencia';
+  }
+  return 'efectivo';
+}
+
+function snapHoraCita30Min(hours: number, minutes: number): string {
+  const clampedH = Math.max(0, Math.min(23, hours));
+  const snappedM = minutes >= 15 && minutes < 45 ? 30 : minutes >= 45 ? 0 : 0;
+  const finalH = minutes >= 45 ? Math.min(23, clampedH + 1) : clampedH;
+  return `${String(finalH).padStart(2, '0')}:${String(snappedM).padStart(2, '0')}`;
+}
+
+function parseFechaHoraCitaFromAction(raw?: string): { fecha: string; hora: string } {
+  const hoyDate = new Date();
+  const hoyIso = fechaLocalHoyInput(hoyDate);
+  const text = (raw ?? '').trim();
+
+  let fecha = hoyIso;
+  const isoMatch = text.match(/(\d{4}-\d{2}-\d{2})/);
+  if (isoMatch) {
+    fecha = isoMatch[1];
+  } else if (/mañana|manana/i.test(text)) {
+    const tmr = new Date(hoyDate);
+    tmr.setDate(tmr.getDate() + 1);
+    fecha = fechaLocalHoyInput(tmr);
+  }
+
+  let hora = '10:00';
+  const time12Match = text.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i);
+  const time24Match = text.match(/\b([01]?\d|2[0-3]):(\d{2})\b/);
+  if (time12Match) {
+    let h = Number(time12Match[1]);
+    const m = Number(time12Match[2] ?? '0');
+    const period = time12Match[3].toLowerCase();
+    if (period === 'am' && h === 12) h = 0;
+    if (period === 'pm' && h !== 12) h += 12;
+    hora = snapHoraCita30Min(h, m);
+  } else if (time24Match) {
+    hora = snapHoraCita30Min(Number(time24Match[1]), Number(time24Match[2]));
+  }
+
+  return { fecha, hora };
+}
+
+function matchCatalogoItem(
+  catalogo: CatalogoItem[],
+  itemId?: string,
+  nombre?: string
+): CatalogoItem | null {
+  if (itemId) {
+    const byId = catalogo.find((c) => c.id === itemId);
+    if (byId) return byId;
+  }
+  const cleanName = normalizarTextoAsistente(nombre ?? '');
+  if (!cleanName) return null;
+  const exact = catalogo.find((c) => normalizarTextoAsistente(c.nombre) === cleanName);
+  if (exact) return exact;
+  return (
+    catalogo.find((c) => {
+      const n = normalizarTextoAsistente(c.nombre);
+      return cleanName.includes(n) || n.includes(cleanName);
+    }) ?? null
+  );
+}
+
+function buildDirectWhatsAppHref(whatsapp: string, message: string): string {
+  const base = whatsapp ? `https://wa.me/52${whatsapp}` : 'https://wa.me/';
+  return `${base}?text=${encodeURIComponent(message)}`;
+}
+
 export function AsistenteChatWidget({
   empresaId,
   empresaNombre,
@@ -80,8 +177,10 @@ export function AsistenteChatWidget({
   identidad,
   datosCobro,
   catalogo,
+  agendaActiva = false,
   hasStickyCartBar,
   hiddenByModal = false,
+  onCatalogRefresh,
 }: AsistenteChatWidgetProps) {
   const entrenamiento =
     identidad.entrenamiento_asistente ?? DEFAULT_ENTRENAMIENTO_ASISTENTE;
@@ -96,8 +195,41 @@ export function AsistenteChatWidget({
   const [isTyping, setIsTyping] = useState(false);
   const [copiedClabeMsgId, setCopiedClabeMsgId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [citasOcupadas, setCitasOcupadas] = useState<{ fecha: string; hora: string }[]>([]);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const lastEmpresaIdRef = useRef<string>('');
+
+  const fetchCitasOcupadas = useCallback(async () => {
+    if (!isSupabaseConfigured || !empresaId) return;
+    const hoyIso = fechaLocalHoyInput();
+    const { data, error } = await supabase.rpc('get_citas_ocupadas_semana', {
+      p_empresa_id: empresaId,
+      p_fecha_inicio: hoyIso,
+      p_dias: 7,
+    });
+
+    if (!error && Array.isArray(data)) {
+      setCitasOcupadas(
+        data.map((row) => ({ fecha: row.fecha, hora: row.hora }))
+      );
+      return;
+    }
+
+    if (agendaActiva) {
+      const { data: hoyData } = await supabase.rpc('get_horas_ocupadas_publicas', {
+        p_empresa_id: empresaId,
+        p_fecha: hoyIso,
+      });
+      setCitasOcupadas(
+        (hoyData ?? []).map((r) => ({ fecha: hoyIso, hora: r.hora }))
+      );
+    }
+  }, [agendaActiva, empresaId]);
+
+  useEffect(() => {
+    if (!open) return;
+    void fetchCitasOcupadas();
+  }, [open, fetchCitasOcupadas]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowTick(Date.now()), 60_000);
@@ -170,6 +302,202 @@ export function AsistenteChatWidget({
     return null;
   }
 
+  async function executeStructuredAction(
+    action: XireActionPayload
+  ): Promise<Pick<AsistenteReply, 'ordenConfirmada' | 'citaConfirmada' | 'actionError'>> {
+    if (!isSupabaseConfigured) {
+      return {
+        actionError: 'La conexión con Supabase no está disponible para guardar automáticamente.',
+      };
+    }
+
+    const clienteNombre = action.cliente_nombre?.trim() || 'Cliente Chat IA';
+    const celularLimpio = extraerDiezDigitosMX(action.cliente_telefono ?? '') ?? null;
+    const metodoPago = normalizarMetodoPagoAction(action.metodo_pago);
+    const metodoLabel =
+      metodoPago === 'transferencia' ? 'Transferencia SPEI' : 'Efectivo';
+
+    if (action.tipo === 'CITA') {
+      const { fecha, hora } = parseFechaHoraCitaFromAction(action.hora_programada);
+      const firstItem = action.items[0];
+      const matchedItem = matchCatalogoItem(
+        catalogo,
+        firstItem?.id,
+        firstItem?.nombre
+      );
+      const servicioNombre =
+        matchedItem?.nombre || firstItem?.nombre || 'Cita general';
+
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+        'registrar_cita_autonoma',
+        {
+          p_empresa_id: empresaId,
+          p_fecha: fecha,
+          p_hora: hora,
+          p_cliente_nombre: clienteNombre,
+          p_cliente_celular: celularLimpio ?? '0000000000',
+          p_servicio_id: matchedItem?.id ?? null,
+          p_servicio_nombre: servicioNombre,
+          p_notas: `Cita agendada por ${nombreAsistente} (${metodoLabel})`,
+        }
+      );
+
+      if (rpcErr) {
+        return {
+          actionError: `No se pudo registrar la cita automáticamente: ${rpcErr.message}`,
+        };
+      }
+
+      const resObj = (rpcRes && typeof rpcRes === 'object' ? rpcRes : {}) as Record<
+        string,
+        unknown
+      >;
+      if (resObj.ok !== true) {
+        void fetchCitasOcupadas();
+        return {
+          actionError:
+            typeof resObj.error === 'string'
+              ? resObj.error
+              : 'Ese horario ya está ocupado. Elige otro horario disponible.',
+        };
+      }
+
+      const folio =
+        typeof resObj.folio === 'string' && resObj.folio
+          ? resObj.folio
+          : `CIT-${Date.now().toString().slice(-6)}`;
+      const fechaFinal = typeof resObj.fecha === 'string' ? resObj.fecha : fecha;
+      const horaFinal = typeof resObj.hora === 'string' ? resObj.hora : hora;
+
+      setCitasOcupadas((prev) => [...prev, { fecha: fechaFinal, hora: horaFinal }]);
+
+      const waMsg = `Hola, soy ${clienteNombre}. Confirmo mi cita #${folio}: ${servicioNombre}, fecha ${formatearFechaCorta(
+        `${fechaFinal}T12:00:00`
+      )} a las ${formatearHora12(horaFinal)}, pago ${metodoLabel}.`;
+
+      return {
+        citaConfirmada: {
+          folio,
+          clienteNombre,
+          servicioNombre,
+          fecha: fechaFinal,
+          hora: horaFinal,
+          metodoPago: metodoLabel,
+          whatsappUrl: buildDirectWhatsAppHref(identidad.whatsapp, waMsg),
+        },
+      };
+    }
+
+    // action.tipo === 'ORDEN'
+    const itemsPayload: OrdenItemDetalle[] = action.items.map((it) => {
+      const matched = matchCatalogoItem(catalogo, it.id, it.nombre);
+      const unitPrice =
+        Number(it.precio) > 0
+          ? Number(it.precio)
+          : matched
+            ? getPrecioYVariantesItem(matched).precioBase
+            : 0;
+      const qty = Math.max(1, Number(it.cantidad) || 1);
+      return {
+        item_id: matched?.id ?? it.id ?? '',
+        nombre: it.nombre || matched?.nombre || 'Producto',
+        precio: unitPrice,
+        cantidad: qty,
+        subtotal: Math.round(unitPrice * qty * 100) / 100,
+      };
+    });
+
+    const computedTotal = itemsPayload.reduce((acc, it) => acc + it.subtotal, 0);
+    const finalTotal =
+      Number(action.total) > 0 ? Number(action.total) : computedTotal;
+    const tipoEntrega =
+      action.tipo_entrega === 'delivery' || action.tipo_entrega === 'cita'
+        ? action.tipo_entrega
+        : 'mostrador';
+    const folioSugerido = generarFolioTicket(Math.floor(Math.random() * 900));
+
+    const { data: rpcOrden, error: ordenErr } = await supabase.rpc(
+      'registrar_orden_y_descontar_stock',
+      {
+        p_empresa_id: empresaId,
+        p_cliente_nombre: clienteNombre,
+        p_cliente_celular: celularLimpio,
+        p_origen: 'chat_ia',
+        p_tipo_entrega: tipoEntrega,
+        p_direccion_entrega: action.direccion?.trim() || null,
+        p_hora_programada: action.hora_programada?.trim() || null,
+        p_metodo_pago: metodoPago,
+        p_estatus_pago: 'pendiente',
+        p_items: itemsPayload as unknown as Json,
+        p_subtotal: finalTotal,
+        p_total: finalTotal,
+        p_notas: `Pedido cerrado automáticamente por ${nombreAsistente}`,
+        p_folio_ticket: folioSugerido,
+        p_detalles_json: {
+          origen: 'chat_ia',
+          tipo_entrega: tipoEntrega,
+          direccion_entrega: action.direccion?.trim() || null,
+          hora_programada: action.hora_programada?.trim() || null,
+        } as unknown as Json,
+      }
+    );
+
+    if (ordenErr) {
+      return {
+        actionError: `No se pudo registrar el pedido automáticamente: ${ordenErr.message}`,
+      };
+    }
+
+    const resObj = (rpcOrden && typeof rpcOrden === 'object' ? rpcOrden : {}) as Record<
+      string,
+      unknown
+    >;
+    const folioFinal =
+      typeof resObj.folio_ticket === 'string' && resObj.folio_ticket
+        ? resObj.folio_ticket
+        : folioSugerido;
+    const totalFinal =
+      typeof resObj.total === 'number' && resObj.total > 0
+        ? resObj.total
+        : finalTotal;
+
+    const detalleTexto =
+      itemsPayload.length > 0
+        ? itemsPayload.map((it) => `${it.cantidad}x ${it.nombre}`).join(', ')
+        : 'Pedido personalizado';
+    const entregaLabel =
+      tipoEntrega === 'delivery'
+        ? `Delivery${action.direccion ? ` (${action.direccion})` : ''}`
+        : tipoEntrega === 'cita'
+          ? 'Cita / Servicio'
+          : 'Recoger en mostrador';
+    const horaSuffix = action.hora_programada
+      ? ` · ${action.hora_programada}`
+      : '';
+
+    const waMsg = `Hola, soy ${clienteNombre}. Confirmo mi pedido #${folioFinal}: ${detalleTexto} (${formatearMonedaMXN(
+      totalFinal
+    )}), modalidad ${entregaLabel}${horaSuffix}, pago ${metodoLabel}.`;
+
+    if (onCatalogRefresh) {
+      void onCatalogRefresh();
+    }
+
+    return {
+      ordenConfirmada: {
+        folio: folioFinal,
+        clienteNombre,
+        detalle: detalleTexto,
+        tipoEntrega,
+        direccion: action.direccion?.trim() || undefined,
+        horaProgramada: action.hora_programada?.trim() || undefined,
+        metodoPago: metodoLabel,
+        total: totalFinal,
+        whatsappUrl: buildDirectWhatsAppHref(identidad.whatsapp, waMsg),
+      },
+    };
+  }
+
   async function sendQuery(queryText: string, chipId?: AsistenteChipId) {
     const clean = queryText.trim();
     if (!clean || isTyping) return;
@@ -217,6 +545,8 @@ export function AsistenteChatWidget({
             identidad,
             datosCobro,
             catalogo,
+            agendaActiva,
+            citasOcupadas,
           }),
         }),
       });
@@ -224,6 +554,7 @@ export function AsistenteChatWidget({
       const data = (await response.json().catch(() => null)) as {
         ok?: boolean;
         reply?: string;
+        action?: XireActionPayload | null;
         error?: string;
       } | null;
 
@@ -234,9 +565,15 @@ export function AsistenteChatWidget({
         data.reply.trim()
       ) {
         const adjuntos = detectarAdjuntosAsistente(clean, ctx, chipId);
+        let actionResult: Partial<AsistenteReply> = {};
+        if (data.action) {
+          actionResult = await executeStructuredAction(data.action);
+        }
         reply = {
           text: data.reply.trim(),
           ...adjuntos,
+          action: data.action ?? null,
+          ...actionResult,
         };
       } else {
         console.warn('[chat-xire] Respuesta de respaldo local activada:', {
@@ -606,6 +943,109 @@ export function AsistenteChatWidget({
                             ))}
                           </div>
                         )}
+
+                      {/* Tarjeta de Confirmación Automática de Pedido (IA) */}
+                      {msg.reply?.ordenConfirmada && (
+                        <div className="mt-2.5 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/90 p-3 text-[11px] text-slate-800">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                              Pedido confirmado
+                            </span>
+                            <span className="rounded-md bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-900 ring-1 ring-emerald-200">
+                              #{msg.reply.ordenConfirmada.folio}
+                            </span>
+                          </div>
+                          <div className="space-y-1 text-[11px] text-slate-700">
+                            <p>
+                              <strong>Cliente:</strong>{' '}
+                              {msg.reply.ordenConfirmada.clienteNombre}
+                            </p>
+                            <p>
+                              <strong>Detalle:</strong>{' '}
+                              {msg.reply.ordenConfirmada.detalle}
+                            </p>
+                            <p>
+                              <strong>Entrega:</strong>{' '}
+                              {msg.reply.ordenConfirmada.tipoEntrega === 'delivery'
+                                ? `Delivery${
+                                    msg.reply.ordenConfirmada.direccion
+                                      ? ` · ${msg.reply.ordenConfirmada.direccion}`
+                                      : ''
+                                  }`
+                                : msg.reply.ordenConfirmada.tipoEntrega === 'cita'
+                                  ? 'Cita / Servicio'
+                                  : 'Mostrador / Recoger'}
+                              {msg.reply.ordenConfirmada.horaProgramada
+                                ? ` (${msg.reply.ordenConfirmada.horaProgramada})`
+                                : ''}
+                            </p>
+                            <p>
+                              <strong>Pago:</strong>{' '}
+                              {msg.reply.ordenConfirmada.metodoPago} ·{' '}
+                              <strong className="text-slate-900">
+                                {formatearMonedaMXN(msg.reply.ordenConfirmada.total)}
+                              </strong>
+                            </p>
+                          </div>
+                          <a
+                            href={msg.reply.ordenConfirmada.whatsappUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            Enviar confirmación por WhatsApp
+                          </a>
+                        </div>
+                      )}
+
+                      {/* Tarjeta de Confirmación Automática de Cita (IA) */}
+                      {msg.reply?.citaConfirmada && (
+                        <div className="mt-2.5 space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/90 p-3 text-[11px] text-slate-800">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
+                              <CalendarCheck2 className="h-4 w-4 text-emerald-600" />
+                              Cita apartada
+                            </span>
+                            <span className="rounded-md bg-white px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-900 ring-1 ring-emerald-200">
+                              #{msg.reply.citaConfirmada.folio}
+                            </span>
+                          </div>
+                          <div className="space-y-1 text-[11px] text-slate-700">
+                            <p>
+                              <strong>Cliente:</strong>{' '}
+                              {msg.reply.citaConfirmada.clienteNombre}
+                            </p>
+                            <p>
+                              <strong>Servicio:</strong>{' '}
+                              {msg.reply.citaConfirmada.servicioNombre}
+                            </p>
+                            <p>
+                              <strong>Horario:</strong>{' '}
+                              {formatearFechaCorta(`${msg.reply.citaConfirmada.fecha}T12:00:00`)} ·{' '}
+                              {formatearHora12(msg.reply.citaConfirmada.hora)}
+                            </p>
+                          </div>
+                          <a
+                            href={msg.reply.citaConfirmada.whatsappUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            Confirmar cita por WhatsApp
+                          </a>
+                        </div>
+                      )}
+
+                      {/* Error de ejecución automática si aplica */}
+                      {msg.reply?.actionError && (
+                        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          <span>{msg.reply.actionError}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
 

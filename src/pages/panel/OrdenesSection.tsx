@@ -3,17 +3,25 @@ import {
   AlertCircle,
   ArrowRight,
   Banknote,
+  Bot,
+  CalendarClock,
   CheckCircle2,
+  ChefHat,
   CreditCard,
   Landmark,
   Loader2,
+  MapPin,
+  MessageCircle,
   Minus,
   Package,
+  Phone,
   Plus,
   Receipt,
   Search,
   ShoppingCart,
+  Store,
   Trash2,
+  Truck,
 } from 'lucide-react';
 import {
   esHoyLocal,
@@ -21,19 +29,26 @@ import {
   formatearMonedaMXN,
   generarFolioTicket,
 } from '@/lib/format';
-import { getPrecioYVariantesItem } from '@/lib/catalogo';
+import {
+  getPrecioYVariantesItem,
+  getUnidadMedidaItem,
+  isControlarInventarioItem,
+} from '@/lib/catalogo';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type {
   CatalogoItem,
+  EstadoEstacionOrden,
   EstadoOrden,
   EstatusPagoOrden,
   Json,
   MetodoPago,
   Orden,
   OrdenItemDetalle,
+  OrigenOrden,
   PerfilUsuario,
   ProductoVariante,
+  TipoEntregaOrden,
 } from '@/types/database';
 
 interface OrdenesSectionProps {
@@ -44,10 +59,16 @@ interface OrdenesSectionProps {
   onRefreshData: () => Promise<void>;
 }
 
-const ESTADOS_FLUJO: { id: EstadoOrden; label: string; badge: string }[] = [
+type EstacionTab = 'caja' | 'cocina' | 'delivery';
+
+const ESTACIONES_FLUJO: {
+  id: EstadoEstacionOrden;
+  label: string;
+  badge: string;
+}[] = [
   {
-    id: 'pendiente',
-    label: 'Pendiente',
+    id: 'nuevo',
+    label: 'Nuevo',
     badge: 'bg-amber-50 text-amber-700 border-amber-200',
   },
   {
@@ -56,22 +77,138 @@ const ESTADOS_FLUJO: { id: EstadoOrden; label: string; badge: string }[] = [
     badge: 'bg-sky-50 text-sky-700 border-sky-200',
   },
   {
-    id: 'listo',
-    label: 'Listo',
+    id: 'listo_entrega',
+    label: 'Listo entrega',
     badge: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  {
+    id: 'en_camino',
+    label: 'En camino',
+    badge: 'bg-violet-50 text-violet-700 border-violet-200',
   },
   {
     id: 'entregado',
     label: 'Entregado',
     badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   },
+  {
+    id: 'cancelado',
+    label: 'Cancelado',
+    badge: 'bg-slate-100 text-slate-600 border-slate-200',
+  },
 ];
 
-const SIGUIENTE_ESTADO: Partial<Record<EstadoOrden, { next: EstadoOrden; cta: string }>> = {
-  pendiente: { next: 'en_preparacion', cta: 'Iniciar preparación' },
-  en_preparacion: { next: 'listo', cta: 'Marcar listo' },
-  listo: { next: 'entregado', cta: 'Marcar entregado' },
+const ORIGEN_BADGE: Record<OrigenOrden, { label: string; className: string }> = {
+  chat_ia: {
+    label: 'Chat IA',
+    className: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200',
+  },
+  tienda: {
+    label: 'Tienda Web',
+    className: 'bg-sky-50 text-sky-700 border-sky-200',
+  },
+  pos: {
+    label: 'POS',
+    className: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
 };
+
+const ENTREGA_BADGE: Record<
+  TipoEntregaOrden,
+  { label: string; className: string }
+> = {
+  mostrador: {
+    label: 'Mostrador',
+    className: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+  delivery: {
+    label: 'Delivery',
+    className: 'bg-orange-50 text-orange-700 border-orange-200',
+  },
+  cita: {
+    label: 'Cita / Servicio',
+    className: 'bg-teal-50 text-teal-700 border-teal-200',
+  },
+};
+
+function resolveEstadoEstacion(orden: Orden): EstadoEstacionOrden {
+  const raw = orden.estado_estacion;
+  if (
+    raw === 'nuevo' ||
+    raw === 'en_preparacion' ||
+    raw === 'listo_entrega' ||
+    raw === 'en_camino' ||
+    raw === 'entregado' ||
+    raw === 'cancelado'
+  ) {
+    return raw;
+  }
+  switch (orden.estado) {
+    case 'en_preparacion':
+      return 'en_preparacion';
+    case 'listo':
+      return 'listo_entrega';
+    case 'entregado':
+      return 'entregado';
+    default:
+      return 'nuevo';
+  }
+}
+
+function resolveOrigenOrden(orden: Orden): OrigenOrden {
+  if (orden.origen === 'chat_ia' || orden.origen === 'pos') {
+    return orden.origen;
+  }
+  return 'tienda';
+}
+
+function resolveTipoEntrega(orden: Orden): TipoEntregaOrden {
+  if (orden.tipo_entrega === 'delivery' || orden.tipo_entrega === 'cita') {
+    return orden.tipo_entrega;
+  }
+  return 'mostrador';
+}
+
+function mapEstacionToEstadoOrden(
+  estacion: EstadoEstacionOrden,
+  fallback: EstadoOrden
+): EstadoOrden {
+  switch (estacion) {
+    case 'nuevo':
+      return 'pendiente';
+    case 'en_preparacion':
+      return 'en_preparacion';
+    case 'listo_entrega':
+    case 'en_camino':
+      return 'listo';
+    case 'entregado':
+      return 'entregado';
+    case 'cancelado':
+    default:
+      return fallback;
+  }
+}
+
+function getSiguienteEstacion(
+  orden: Orden,
+  estacionActual: EstadoEstacionOrden
+): { next: EstadoEstacionOrden; cta: string } | null {
+  const tipo = resolveTipoEntrega(orden);
+  switch (estacionActual) {
+    case 'nuevo':
+      return { next: 'en_preparacion', cta: 'Iniciar preparación' };
+    case 'en_preparacion':
+      return { next: 'listo_entrega', cta: 'Marcar listo' };
+    case 'listo_entrega':
+      return tipo === 'delivery'
+        ? { next: 'en_camino', cta: 'Salir a reparto' }
+        : { next: 'entregado', cta: 'Marcar entregado' };
+    case 'en_camino':
+      return { next: 'entregado', cta: 'Marcar entregado' };
+    default:
+      return null;
+  }
+}
 
 const ESTATUS_PAGO_BADGE: Record<EstatusPagoOrden, { label: string; className: string }> = {
   pagado: {
@@ -158,13 +295,21 @@ export function OrdenesSection({
   const [clienteCelular, setClienteCelular] = useState('');
   const [metodoPago, setMetodoPago] = useState<MetodoPago>('efectivo');
   const [estatusPago, setEstatusPago] = useState<EstatusPagoOrden>('pagado');
+  const [tipoEntregaPos, setTipoEntregaPos] =
+    useState<TipoEntregaOrden>('mostrador');
+  const [direccionEntregaPos, setDireccionEntregaPos] = useState('');
+  const [horaProgramadaPos, setHoraProgramadaPos] = useState('');
   const [notas, setNotas] = useState('');
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [posError, setPosError] = useState<string | null>(null);
   const [posSuccess, setPosSuccess] = useState<string | null>(null);
 
-  // Board / Orders list state
-  const [estadoFiltro, setEstadoFiltro] = useState<'todas' | EstadoOrden>('todas');
+  // Board / Multi-Station Orders list state
+  const [estacionTab, setEstacionTab] = useState<EstacionTab>('caja');
+  const [estadoFiltro, setEstadoFiltro] = useState<
+    'todas' | EstadoEstacionOrden
+  >('todas');
+  const [deliverySoloActivas, setDeliverySoloActivas] = useState(true);
   const [searchOrdenes, setSearchOrdenes] = useState('');
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [boardError, setBoardError] = useState<string | null>(null);
@@ -243,34 +388,65 @@ export function OrdenesSection({
     [ordenes]
   );
 
-  const conteosPorEstado = useMemo(() => {
-    const counts: Record<'todas' | EstadoOrden, number> = {
+  const conteosPorEstacion = useMemo(() => {
+    const counts: Record<'todas' | EstadoEstacionOrden, number> = {
       todas: ordenes.length,
-      pendiente: 0,
+      nuevo: 0,
       en_preparacion: 0,
-      listo: 0,
+      listo_entrega: 0,
+      en_camino: 0,
       entregado: 0,
+      cancelado: 0,
     };
+    let cocinaPendientes = 0;
+    let deliveryActivas = 0;
     for (const ord of ordenes) {
-      if (ord.estado in counts) {
-        counts[ord.estado] += 1;
+      const est = resolveEstadoEstacion(ord);
+      counts[est] += 1;
+      if (est === 'nuevo' || est === 'en_preparacion') {
+        cocinaPendientes += 1;
+      }
+      if (
+        resolveTipoEntrega(ord) === 'delivery' &&
+        est !== 'entregado' &&
+        est !== 'cancelado'
+      ) {
+        deliveryActivas += 1;
       }
     }
-    return counts;
+    return { ...counts, cocinaPendientes, deliveryActivas };
   }, [ordenes]);
 
   const ordenesFiltradas = useMemo(() => {
     const q = searchOrdenes.trim().toLowerCase();
     return ordenes.filter((ord) => {
-      if (estadoFiltro !== 'todas' && ord.estado !== estadoFiltro) return false;
+      const est = resolveEstadoEstacion(ord);
+      const tipo = resolveTipoEntrega(ord);
+
+      if (estacionTab === 'cocina') {
+        if (est !== 'nuevo' && est !== 'en_preparacion') return false;
+      } else if (estacionTab === 'delivery') {
+        if (tipo !== 'delivery') return false;
+        if (
+          deliverySoloActivas &&
+          est !== 'listo_entrega' &&
+          est !== 'en_camino'
+        ) {
+          return false;
+        }
+      } else {
+        if (estadoFiltro !== 'todas' && est !== estadoFiltro) return false;
+      }
+
       if (!q) return true;
       return (
         ord.folio_ticket.toLowerCase().includes(q) ||
         (ord.cliente_nombre?.toLowerCase().includes(q) ?? false) ||
-        (ord.cliente_celular?.includes(q) ?? false)
+        (ord.cliente_celular?.includes(q) ?? false) ||
+        (ord.direccion_entrega?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [estadoFiltro, ordenes, searchOrdenes]);
+  }, [deliverySoloActivas, estacionTab, estadoFiltro, ordenes, searchOrdenes]);
 
   function addItemToCart(item: CatalogoItem, variante?: ProductoVariante) {
     setPosError(null);
@@ -280,9 +456,9 @@ export function OrdenesSection({
 
     setCarrito((prev) => {
       const totalItemQty = getTotalQtyInPosCart(prev, item.id);
-      if (item.controlar_stock && totalItemQty + 1 > item.stock_actual) {
+      if (isControlarInventarioItem(item) && totalItemQty + 1 > item.stock_actual) {
         setPosError(
-          `Stock insuficiente para "${item.nombre}" (disponible: ${item.stock_actual}).`
+          `Stock insuficiente para "${item.nombre}" (disponible: ${item.stock_actual} ${getUnidadMedidaItem(item)}).`
         );
         return prev;
       }
@@ -310,11 +486,11 @@ export function OrdenesSection({
         delete copy[cartKey];
         return copy;
       }
-      if (delta > 0 && item.controlar_stock) {
+      if (delta > 0 && isControlarInventarioItem(item)) {
         const totalItemQty = getTotalQtyInPosCart(prev, item.id);
         if (totalItemQty + delta > item.stock_actual) {
           setPosError(
-            `Solo hay ${item.stock_actual} unidades disponibles de "${item.nombre}".`
+            `Solo hay ${item.stock_actual} ${getUnidadMedidaItem(item)} disponibles de "${item.nombre}".`
           );
           return prev;
         }
@@ -355,6 +531,9 @@ export function OrdenesSection({
     setCarrito({});
     setClienteNombre('');
     setClienteCelular('');
+    setTipoEntregaPos('mostrador');
+    setDireccionEntregaPos('');
+    setHoraProgramadaPos('');
     setNotas('');
     setPosError(null);
   }
@@ -428,6 +607,11 @@ export function OrdenesSection({
       cleanCel = diez;
     }
 
+    if (tipoEntregaPos === 'delivery' && !direccionEntregaPos.trim()) {
+      setPosError('Ingresa la dirección de entrega para pedidos Delivery.');
+      return;
+    }
+
     const folioTicket = generarFolioTicket(ordenesHoyCount);
     const itemsPayload: OrdenItemDetalle[] = carritoDetalle.map((row) => ({
       item_id: row.item.id,
@@ -440,49 +624,98 @@ export function OrdenesSection({
 
     setSubmittingOrder(true);
 
-    const { data: createdOrden, error: insertError } = await supabase
-      .from('ordenes')
-      .insert({
-        empresa_id: empresaId,
-        folio_ticket: folioTicket,
-        estado: 'pendiente',
-        cliente_nombre: cleanNombre || null,
-        cliente_celular: cleanCel,
-        metodo_pago: metodoPago,
-        estatus_pago: estatusPago,
-        items: itemsPayload as unknown as Json,
-        total: totalCarrito,
-        notas: notas.trim() || null,
-        creado_por: perfil.id,
-      })
-      .select()
-      .single();
+    let createdOrden: Orden | null = null;
+    const { data: rpcData, error: rpcError } = await supabase.rpc(
+      'registrar_orden_y_descontar_stock',
+      {
+        p_empresa_id: empresaId,
+        p_cliente_nombre: cleanNombre || null,
+        p_cliente_celular: cleanCel,
+        p_origen: 'pos',
+        p_tipo_entrega: tipoEntregaPos,
+        p_direccion_entrega:
+          tipoEntregaPos === 'delivery' ? direccionEntregaPos.trim() : null,
+        p_hora_programada: horaProgramadaPos.trim() || null,
+        p_metodo_pago: metodoPago,
+        p_estatus_pago: estatusPago,
+        p_items: itemsPayload as unknown as Json,
+        p_subtotal: totalCarrito,
+        p_total: totalCarrito,
+        p_notas: notas.trim() || null,
+        p_folio_ticket: folioTicket,
+        p_creado_por: perfil.id,
+      }
+    );
 
-    if (insertError || !createdOrden) {
-      setPosError(
-        insertError?.message ?? 'No se pudo registrar la orden en Supabase.'
-      );
+    if (!rpcError && rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)) {
+      const ordenId = (rpcData as Record<string, unknown>).orden_id;
+      if (typeof ordenId === 'string') {
+        const { data: fetched } = await supabase
+          .from('ordenes')
+          .select('*')
+          .eq('id', ordenId)
+          .single();
+        if (fetched) {
+          createdOrden = fetched;
+        }
+      }
+    } else {
+      // Respaldo directo si la migración RPC aún no se ejecuta
+      const { data: insertedOrden, error: insertError } = await supabase
+        .from('ordenes')
+        .insert({
+          empresa_id: empresaId,
+          folio_ticket: folioTicket,
+          estado: 'pendiente',
+          cliente_nombre: cleanNombre || null,
+          cliente_celular: cleanCel,
+          metodo_pago: metodoPago,
+          estatus_pago: estatusPago,
+          items: itemsPayload as unknown as Json,
+          total: totalCarrito,
+          notas: notas.trim() || null,
+          creado_por: perfil.id,
+        })
+        .select()
+        .single();
+
+      if (insertError || !insertedOrden) {
+        setPosError(
+          insertError?.message ??
+            rpcError?.message ??
+            'No se pudo registrar la orden en Supabase.'
+        );
+        setSubmittingOrder(false);
+        return;
+      }
+
+      createdOrden = insertedOrden;
+
+      const qtyByItemId = new Map<string, { item: CatalogoItem; qty: number }>();
+      for (const row of carritoDetalle) {
+        if (!isControlarInventarioItem(row.item)) continue;
+        const prev = qtyByItemId.get(row.item.id);
+        qtyByItemId.set(row.item.id, {
+          item: row.item,
+          qty: (prev?.qty ?? 0) + row.cantidad,
+        });
+      }
+      for (const { item, qty } of qtyByItemId.values()) {
+        const nextStock = Math.max(0, Number(item.stock_actual) - qty);
+        await supabase
+          .from('catalogo_items')
+          .update({ stock_actual: nextStock })
+          .eq('id', item.id)
+          .eq('empresa_id', empresaId);
+      }
+    }
+
+    if (!createdOrden) {
+      await onRefreshData();
+      clearCart();
+      setPosSuccess(`Orden ${folioTicket} creada por ${formatearMonedaMXN(totalCarrito)}.`);
       setSubmittingOrder(false);
       return;
-    }
-
-    // Descontar inventario si el producto controla stock (agregando por item_id)
-    const qtyByItemId = new Map<string, { item: CatalogoItem; qty: number }>();
-    for (const row of carritoDetalle) {
-      if (!row.item.controlar_stock) continue;
-      const prev = qtyByItemId.get(row.item.id);
-      qtyByItemId.set(row.item.id, {
-        item: row.item,
-        qty: (prev?.qty ?? 0) + row.cantidad,
-      });
-    }
-    for (const { item, qty } of qtyByItemId.values()) {
-      const nextStock = Math.max(0, item.stock_actual - qty);
-      await supabase
-        .from('catalogo_items')
-        .update({ stock_actual: nextStock })
-        .eq('id', item.id)
-        .eq('empresa_id', empresaId);
     }
 
     // Registrar ingreso automático en finanzas cuando la orden nace pagada
@@ -508,14 +741,22 @@ export function OrdenesSection({
     setSubmittingOrder(false);
   }
 
-  async function handleChangeEstado(orden: Orden, nextEstado: EstadoOrden) {
-    if (!canOperate || orden.estado === nextEstado) return;
+  async function handleChangeEstacion(
+    orden: Orden,
+    nextEstacion: EstadoEstacionOrden
+  ) {
+    if (!canOperate || resolveEstadoEstacion(orden) === nextEstacion) return;
     setUpdatingOrderId(orden.id);
     setBoardError(null);
 
+    const nextEstado = mapEstacionToEstadoOrden(nextEstacion, orden.estado);
+
     const { error } = await supabase
       .from('ordenes')
-      .update({ estado: nextEstado })
+      .update({
+        estado_estacion: nextEstacion,
+        estado: nextEstado,
+      })
       .eq('id', orden.id)
       .eq('empresa_id', empresaId);
 
@@ -655,7 +896,9 @@ export function OrdenesSection({
               <div className="grid gap-2.5 sm:grid-cols-2">
                 {catalogoFiltrado.map((item) => {
                   const qtyInCart = getTotalQtyInPosCart(carrito, item.id);
-                  const sinStock = item.controlar_stock && item.stock_actual <= 0;
+                  const controlaInv = isControlarInventarioItem(item);
+                  const sinStock = controlaInv && item.stock_actual <= 0;
+                  const unidad = getUnidadMedidaItem(item);
                   const { precioBase, tieneVariantes, variantes } =
                     getPrecioYVariantesItem(item);
 
@@ -746,7 +989,7 @@ export function OrdenesSection({
                           })}
                         </div>
 
-                        {item.controlar_stock && (
+                        {controlaInv && (
                           <div className="mt-2 flex justify-end">
                             <span
                               className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
@@ -755,7 +998,9 @@ export function OrdenesSection({
                                   : 'bg-slate-100 text-slate-600'
                               }`}
                             >
-                              {sinStock ? 'Agotado' : `Stock: ${item.stock_actual}`}
+                              {sinStock
+                                ? 'Agotado'
+                                : `Stock: ${item.stock_actual} ${unidad}`}
                             </span>
                           </div>
                         )}
@@ -806,7 +1051,7 @@ export function OrdenesSection({
                         <span className="text-sm font-bold text-slate-900">
                           {formatearMonedaMXN(item.precio)}
                         </span>
-                        {item.controlar_stock && (
+                        {controlaInv && (
                           <span
                             className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
                               sinStock
@@ -814,7 +1059,9 @@ export function OrdenesSection({
                                 : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {sinStock ? 'Agotado' : `Stock: ${item.stock_actual}`}
+                            {sinStock
+                              ? 'Agotado'
+                              : `Stock: ${item.stock_actual} ${unidad}`}
                           </span>
                         )}
                       </div>
@@ -1036,15 +1283,74 @@ export function OrdenesSection({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700">
-                  Notas de la orden (opcional)
+                  Modalidad de entrega
                 </label>
-                <input
-                  type="text"
-                  value={notas}
-                  onChange={(e) => setNotas(e.target.value)}
-                  placeholder="Ej. Sin cebolla, entrega a domicilio..."
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                />
+                <div className="mt-1.5 grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'mostrador', label: 'Mostrador', Icon: Store },
+                      { id: 'delivery', label: 'Delivery', Icon: Truck },
+                      { id: 'cita', label: 'Cita', Icon: CalendarClock },
+                    ] as const
+                  ).map(({ id, label, Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setTipoEntregaPos(id)}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-semibold transition ${
+                        tipoEntregaPos === id
+                          ? 'border-sky-500 bg-sky-50 text-sky-700'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {tipoEntregaPos === 'delivery' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Dirección de entrega *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={direccionEntregaPos}
+                    onChange={(e) => setDireccionEntregaPos(e.target.value)}
+                    placeholder="Calle, número, colonia y referencias"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Hora programada (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={horaProgramadaPos}
+                    onChange={(e) => setHoraProgramadaPos(e.target.value)}
+                    placeholder="Ej. 14:30 o Inmediato"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Notas de la orden (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={notas}
+                    onChange={(e) => setNotas(e.target.value)}
+                    placeholder="Ej. Sin cebolla, tocar timbre..."
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center justify-between border-t border-slate-200 pt-3">
@@ -1077,36 +1383,183 @@ export function OrdenesSection({
           </section>
         </div>
       ) : (
-        /* Tablero de órdenes */
+        /* Tablero multi-estación de órdenes */
         <section className="space-y-4">
-          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => setEstadoFiltro('todas')}
-                className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                  estadoFiltro === 'todas'
-                    ? 'btn-brand-primary'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          {/* Selector de Estación */}
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => setEstacionTab('caja')}
+              className={`flex items-center justify-between rounded-2xl border p-3.5 text-left transition ${
+                estacionTab === 'caja'
+                  ? 'btn-brand-primary border-transparent shadow-xs'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <Receipt className="h-4.5 w-4.5 shrink-0" />
+                <div>
+                  <p className="text-xs font-bold">Caja / Todas</p>
+                  <p
+                    className={`text-[11px] ${
+                      estacionTab === 'caja' ? 'opacity-85' : 'text-slate-500'
+                    }`}
+                  >
+                    Cobro y control completo
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                  estacionTab === 'caja'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-slate-100 text-slate-700'
                 }`}
               >
-                Todas ({conteosPorEstado.todas})
-              </button>
-              {ESTADOS_FLUJO.map((est) => (
+                {conteosPorEstacion.todas}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setEstacionTab('cocina')}
+              className={`flex items-center justify-between rounded-2xl border p-3.5 text-left transition ${
+                estacionTab === 'cocina'
+                  ? 'btn-brand-primary border-transparent shadow-xs'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <ChefHat className="h-4.5 w-4.5 shrink-0" />
+                <div>
+                  <p className="text-xs font-bold">Cocina / Preparación</p>
+                  <p
+                    className={`text-[11px] ${
+                      estacionTab === 'cocina' ? 'opacity-85' : 'text-slate-500'
+                    }`}
+                  >
+                    Vista limpia sin precios
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                  estacionTab === 'cocina'
+                    ? 'bg-white/20 text-white'
+                    : conteosPorEstacion.cocinaPendientes > 0
+                      ? 'bg-sky-100 text-sky-800'
+                      : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {conteosPorEstacion.cocinaPendientes}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setEstacionTab('delivery')}
+              className={`flex items-center justify-between rounded-2xl border p-3.5 text-left transition ${
+                estacionTab === 'delivery'
+                  ? 'btn-brand-primary border-transparent shadow-xs'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <Truck className="h-4.5 w-4.5 shrink-0" />
+                <div>
+                  <p className="text-xs font-bold">Delivery / Reparto</p>
+                  <p
+                    className={`text-[11px] ${
+                      estacionTab === 'delivery' ? 'opacity-85' : 'text-slate-500'
+                    }`}
+                  >
+                    Dirección y monto a cobrar
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`rounded-full px-2 py-0.5 text-xs font-bold ${
+                  estacionTab === 'delivery'
+                    ? 'bg-white/20 text-white'
+                    : conteosPorEstacion.deliveryActivas > 0
+                      ? 'bg-orange-100 text-orange-800'
+                      : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {conteosPorEstacion.deliveryActivas}
+              </span>
+            </button>
+          </div>
+
+          {/* Barra de filtros contextual según estación */}
+          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
+            {estacionTab === 'caja' && (
+              <div className="flex flex-wrap gap-1.5">
                 <button
-                  key={est.id}
                   type="button"
-                  onClick={() => setEstadoFiltro(est.id)}
+                  onClick={() => setEstadoFiltro('todas')}
                   className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
-                    estadoFiltro === est.id
+                    estadoFiltro === 'todas'
+                      ? 'btn-brand-primary'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Todas ({conteosPorEstacion.todas})
+                </button>
+                {ESTACIONES_FLUJO.map((est) => (
+                  <button
+                    key={est.id}
+                    type="button"
+                    onClick={() => setEstadoFiltro(est.id)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                      estadoFiltro === est.id
+                        ? 'btn-brand-accent'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {est.label} ({conteosPorEstacion[est.id]})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {estacionTab === 'cocina' && (
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <ChefHat className="h-4 w-4 text-sky-600" />
+                <span>
+                  Mostrando órdenes <strong>Nuevas</strong> ({conteosPorEstacion.nuevo}) y{' '}
+                  <strong>En preparación</strong> ({conteosPorEstacion.en_preparacion}). Listas para entrega:{' '}
+                  <strong>{conteosPorEstacion.listo_entrega}</strong>.
+                </span>
+              </div>
+            )}
+
+            {estacionTab === 'delivery' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeliverySoloActivas(true)}
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                    deliverySoloActivas
+                      ? 'btn-brand-primary'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Listas y en camino ({conteosPorEstacion.listo_entrega + conteosPorEstacion.en_camino})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeliverySoloActivas(false)}
+                  className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                    !deliverySoloActivas
                       ? 'btn-brand-accent'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                   }`}
                 >
-                  {est.label} ({conteosPorEstado[est.id]})
+                  Ver todo Delivery
                 </button>
-              ))}
-            </div>
+              </div>
+            )}
 
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1114,7 +1567,7 @@ export function OrdenesSection({
                 type="search"
                 value={searchOrdenes}
                 onChange={(e) => setSearchOrdenes(e.target.value)}
-                placeholder="Buscar folio o cliente..."
+                placeholder="Buscar folio, cliente o dirección..."
                 className="w-full rounded-xl border border-slate-300 bg-white py-1.5 pr-3 pl-9 text-xs text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
               />
             </div>
@@ -1131,25 +1584,144 @@ export function OrdenesSection({
             <div className="rounded-2xl border border-slate-200 bg-white py-14 text-center shadow-xs">
               <Receipt className="mx-auto h-8 w-8 text-slate-300" />
               <p className="mt-3 text-sm font-medium text-slate-700">
-                No hay órdenes en esta vista
+                No hay órdenes en esta estación
               </p>
               <p className="mt-1 text-xs text-slate-500">
-                Las órdenes registradas en el POS aparecerán aquí en tiempo real.
+                {estacionTab === 'cocina'
+                  ? 'Las órdenes nuevas o en preparación aparecerán aquí en tiempo real sin precios.'
+                  : estacionTab === 'delivery'
+                    ? 'Aquí verás los pedidos con entrega a domicilio listos para reparto o en camino.'
+                    : 'Las órdenes del POS, tienda pública y chat IA aparecerán aquí en vivo.'}
               </p>
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
               {ordenesFiltradas.map((orden) => {
+                const estacionActual = resolveEstadoEstacion(orden);
+                const origenOrden = resolveOrigenOrden(orden);
+                const tipoEntrega = resolveTipoEntrega(orden);
                 const estadoMeta =
-                  ESTADOS_FLUJO.find((e) => e.id === orden.estado) ??
-                  ESTADOS_FLUJO[0];
+                  ESTACIONES_FLUJO.find((e) => e.id === estacionActual) ??
+                  ESTACIONES_FLUJO[0];
+                const origenMeta = ORIGEN_BADGE[origenOrden];
+                const entregaMeta = ENTREGA_BADGE[tipoEntrega];
                 const pagoMeta =
                   ESTATUS_PAGO_BADGE[orden.estatus_pago] ??
                   ESTATUS_PAGO_BADGE.pendiente;
-                const siguiente = SIGUIENTE_ESTADO[orden.estado];
+                const siguiente = getSiguienteEstacion(orden, estacionActual);
                 const items = parseOrdenItems(orden.items);
                 const isUpdating = updatingOrderId === orden.id;
+                const montoACobrar =
+                  orden.estatus_pago === 'pagado' ? 0 : Number(orden.total) || 0;
+                const telClean = extraerDiezDigitosMX(orden.cliente_celular ?? '');
 
+                // VISTA COCINA / PREPARACIÓN (limpia y SIN PRECIOS)
+                if (estacionTab === 'cocina') {
+                  return (
+                    <article
+                      key={orden.id}
+                      className="flex flex-col justify-between rounded-2xl border-2 border-slate-200 bg-white p-4 shadow-xs"
+                    >
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <span className="font-mono text-base font-extrabold text-slate-900">
+                              {orden.folio_ticket}
+                            </span>
+                            <p className="text-[11px] text-slate-500">
+                              {formatearFechaHora(orden.created_at)}
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${estadoMeta.badge}`}
+                          >
+                            {estadoMeta.label}
+                          </span>
+                        </div>
+
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${entregaMeta.className}`}
+                          >
+                            {entregaMeta.label}
+                          </span>
+                          {orden.hora_programada && (
+                            <span className="rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                              🕒 {orden.hora_programada}
+                            </span>
+                          )}
+                          <span className="text-xs font-semibold text-slate-700">
+                            · {orden.cliente_nombre || 'Cliente mostrador'}
+                          </span>
+                        </div>
+
+                        <ul className="mt-3 space-y-1.5 rounded-xl bg-slate-50 p-3 text-sm text-slate-900">
+                          {items.map((it, idx) => (
+                            <li
+                              key={`${orden.id}-cocina-${idx}`}
+                              className="flex items-baseline gap-2 font-medium"
+                            >
+                              <span className="inline-flex min-w-7 justify-center rounded-md bg-slate-900 px-1.5 py-0.5 text-xs font-extrabold text-white">
+                                {it.cantidad}x
+                              </span>
+                              <span>{it.nombre}</span>
+                            </li>
+                          ))}
+                        </ul>
+
+                        {orden.notas && (
+                          <p className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
+                            📝 {orden.notas}
+                          </p>
+                        )}
+                      </div>
+
+                      {canOperate && (
+                        <div className="mt-4 border-t border-slate-100 pt-3">
+                          {estacionActual === 'nuevo' ? (
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() =>
+                                void handleChangeEstacion(orden, 'en_preparacion')
+                              }
+                              className="btn-brand-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition disabled:opacity-60"
+                            >
+                              {isUpdating ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <>
+                                  Iniciar preparación
+                                  <ArrowRight className="h-4 w-4" />
+                                </>
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isUpdating}
+                              onClick={() =>
+                                void handleChangeEstacion(orden, 'listo_entrega')
+                              }
+                              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+                            >
+                              {isUpdating ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <>
+                                  <CheckCircle2 className="h-4 w-4" />
+                                  Listo para entrega
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                }
+
+                // VISTA DELIVERY / REPARTO Y VISTA CAJA / TODAS
                 return (
                   <article
                     key={orden.id}
@@ -1158,9 +1730,19 @@ export function OrdenesSection({
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <span className="font-mono text-sm font-bold text-slate-900">
-                            {orden.folio_ticket}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-sm font-bold text-slate-900">
+                              {orden.folio_ticket}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${origenMeta.className}`}
+                            >
+                              {origenOrden === 'chat_ia' && (
+                                <Bot className="h-2.5 w-2.5" />
+                              )}
+                              {origenMeta.label}
+                            </span>
+                          </div>
                           <p className="text-[11px] text-slate-500">
                             {formatearFechaHora(orden.created_at)}
                           </p>
@@ -1173,16 +1755,79 @@ export function OrdenesSection({
                         </span>
                       </div>
 
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${entregaMeta.className}`}
+                        >
+                          {entregaMeta.label}
+                        </span>
+                        {orden.hora_programada && (
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                            🕒 {orden.hora_programada}
+                          </span>
+                        )}
+                      </div>
+
                       <div className="mt-3 text-xs text-slate-700">
-                        <p className="font-semibold">
+                        <p className="font-semibold text-slate-900">
                           {orden.cliente_nombre || 'Cliente mostrador'}
                         </p>
                         {orden.cliente_celular && (
-                          <p className="font-mono text-[11px] text-slate-500">
-                            {formatearCelularMX(orden.cliente_celular)}
-                          </p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] text-slate-500">
+                              {formatearCelularMX(orden.cliente_celular)}
+                            </span>
+                            {telClean && (
+                              <>
+                                <a
+                                  href={`tel:+52${telClean}`}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 hover:underline"
+                                >
+                                  <Phone className="h-3 w-3" />
+                                  Llamar
+                                </a>
+                                <a
+                                  href={`https://wa.me/52${telClean}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"
+                                >
+                                  <MessageCircle className="h-3 w-3" />
+                                  WhatsApp
+                                </a>
+                              </>
+                            )}
+                          </div>
                         )}
                       </div>
+
+                      {tipoEntrega === 'delivery' && (
+                        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-orange-200 bg-orange-50/70 p-2.5 text-xs text-orange-950">
+                          <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-orange-600" />
+                          <span>
+                            {orden.direccion_entrega || 'Dirección pendiente de confirmar'}
+                          </span>
+                        </div>
+                      )}
+
+                      {estacionTab === 'delivery' && (
+                        <div className="mt-2.5 flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                          <span className="font-semibold text-slate-600">
+                            Monto a cobrar al entregar:
+                          </span>
+                          <span
+                            className={`text-sm font-extrabold ${
+                              montoACobrar > 0
+                                ? 'text-rose-700'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            {montoACobrar > 0
+                              ? formatearMonedaMXN(montoACobrar)
+                              : '$0.00 (Ya pagado)'}
+                          </span>
+                        </div>
+                      )}
 
                       {items.length > 0 && (
                         <ul className="mt-3 space-y-1 rounded-xl bg-slate-50 p-2.5 text-xs text-slate-700">
@@ -1248,7 +1893,7 @@ export function OrdenesSection({
                               type="button"
                               disabled={isUpdating}
                               onClick={() =>
-                                void handleChangeEstado(orden, siguiente.next)
+                                void handleChangeEstacion(orden, siguiente.next)
                               }
                               className="btn-brand-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60"
                             >
@@ -1264,18 +1909,18 @@ export function OrdenesSection({
                           )}
 
                           <select
-                            aria-label={`Cambiar estado de ${orden.folio_ticket}`}
+                            aria-label={`Cambiar estación de ${orden.folio_ticket}`}
                             disabled={isUpdating}
-                            value={orden.estado}
+                            value={estacionActual}
                             onChange={(e) =>
-                              void handleChangeEstado(
+                              void handleChangeEstacion(
                                 orden,
-                                e.target.value as EstadoOrden
+                                e.target.value as EstadoEstacionOrden
                               )
                             }
                             className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-sky-500"
                           >
-                            {ESTADOS_FLUJO.map((est) => (
+                            {ESTACIONES_FLUJO.map((est) => (
                               <option key={est.id} value={est.id}>
                                 {est.label}
                               </option>

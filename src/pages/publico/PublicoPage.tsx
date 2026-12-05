@@ -40,7 +40,10 @@ import {
   parseDatosCobro,
   parseIdentidadVisual,
 } from '@/lib/branding';
-import { getPrecioYVariantesItem } from '@/lib/catalogo';
+import {
+  getPrecioYVariantesItem,
+  isControlarInventarioItem,
+} from '@/lib/catalogo';
 import { AsistenteChatWidget } from '@/pages/publico/AsistenteChatWidget';
 import {
   fechaLocalHoyInput,
@@ -307,6 +310,20 @@ export function PublicoPage() {
     void loadStore();
   }, [loadStore]);
 
+  const refreshCatalogoSilent = useCallback(async () => {
+    if (!empresa?.id || !isSupabaseConfigured) return;
+    const { data: itemsData } = await supabase
+      .from('catalogo_items')
+      .select('*')
+      .eq('empresa_id', empresa.id)
+      .eq('activo', true)
+      .order('categoria', { ascending: true })
+      .order('nombre', { ascending: true });
+    if (itemsData) {
+      setCatalogo(itemsData);
+    }
+  }, [empresa?.id]);
+
   useEffect(() => {
     if (empresa?.nombre) {
       document.title = `${empresa.nombre} · Catálogo Digital`;
@@ -483,7 +500,7 @@ export function PublicoPage() {
 
     setCarrito((prev) => {
       const totalItemQty = getTotalQtyInPublicoCart(prev, item.id);
-      if (item.controlar_stock && totalItemQty + 1 > item.stock_actual) {
+      if (isControlarInventarioItem(item) && totalItemQty + 1 > item.stock_actual) {
         return prev;
       }
       const existing = prev[key];
@@ -510,7 +527,7 @@ export function PublicoPage() {
         delete copy[cartKey];
         return copy;
       }
-      if (delta > 0 && item.controlar_stock) {
+      if (delta > 0 && isControlarInventarioItem(item)) {
         const totalItemQty = getTotalQtyInPublicoCart(prev, item.id);
         if (totalItemQty + delta > item.stock_actual) {
           return prev;
@@ -693,32 +710,64 @@ export function PublicoPage() {
 
     setSubmitting(true);
 
-    const { error: insertError } = await supabase.from('ordenes').insert({
-      empresa_id: empresa.id,
-      folio_ticket: folioTicket,
-      cliente_nombre: cleanNombre,
-      cliente_celular: cleanCel,
-      estado: 'pendiente',
-      estatus_pago: 'pendiente',
-      metodo_pago: metodoPago,
-      subtotal: totalCarrito,
-      total: totalCarrito,
-      items: itemsPayload as unknown as Json,
-      detalles_json: detallesPayload,
-      notas: notas.trim() || null,
-      creado_por: null,
-    });
+    let finalFolio = folioTicket;
+    const { data: rpcRes, error: rpcError } = await supabase.rpc(
+      'registrar_orden_y_descontar_stock',
+      {
+        p_empresa_id: empresa.id,
+        p_cliente_nombre: cleanNombre,
+        p_cliente_celular: cleanCel,
+        p_origen: 'tienda',
+        p_tipo_entrega: 'mostrador',
+        p_direccion_entrega: null,
+        p_hora_programada: null,
+        p_metodo_pago: metodoPago,
+        p_estatus_pago: 'pendiente',
+        p_items: itemsPayload as unknown as Json,
+        p_subtotal: totalCarrito,
+        p_total: totalCarrito,
+        p_notas: notas.trim() || null,
+        p_folio_ticket: folioTicket,
+        p_detalles_json: detallesPayload,
+      }
+    );
 
-    if (insertError) {
-      setCheckoutError(
-        `No se pudo registrar tu pedido: ${insertError.message}`
-      );
-      setSubmitting(false);
-      return;
+    if (rpcError) {
+      const { error: insertError } = await supabase.from('ordenes').insert({
+        empresa_id: empresa.id,
+        folio_ticket: folioTicket,
+        cliente_nombre: cleanNombre,
+        cliente_celular: cleanCel,
+        estado: 'pendiente',
+        estatus_pago: 'pendiente',
+        metodo_pago: metodoPago,
+        subtotal: totalCarrito,
+        total: totalCarrito,
+        items: itemsPayload as unknown as Json,
+        detalles_json: detallesPayload,
+        notas: notas.trim() || null,
+        creado_por: null,
+      });
+
+      if (insertError) {
+        setCheckoutError(
+          `No se pudo registrar tu pedido: ${insertError.message}`
+        );
+        setSubmitting(false);
+        return;
+      }
+    } else if (
+      rpcRes &&
+      typeof rpcRes === 'object' &&
+      !Array.isArray(rpcRes) &&
+      typeof (rpcRes as Record<string, unknown>).folio_ticket === 'string'
+    ) {
+      finalFolio = (rpcRes as Record<string, unknown>).folio_ticket as string;
+      void refreshCatalogoSilent();
     }
 
     setConfirmedOrder({
-      folioTicket,
+      folioTicket: finalFolio,
       clienteNombre: cleanNombre,
       clienteCelular: cleanCel,
       metodoPago,
@@ -1291,9 +1340,10 @@ export function PublicoPage() {
               );
               const qty = carrito[activeCartKey]?.cantidad ?? 0;
               const totalItemQty = getTotalQtyInPublicoCart(carrito, item.id);
-              const agotado = item.controlar_stock && item.stock_actual <= 0;
+              const controlaInv = isControlarInventarioItem(item);
+              const agotado = controlaInv && item.stock_actual <= 0;
               const stockLimitReached =
-                item.controlar_stock && totalItemQty >= item.stock_actual;
+                controlaInv && totalItemQty >= item.stock_actual;
               const precioMostrado = selectedVariante
                 ? selectedVariante.precio
                 : Number(item.precio) || 0;
@@ -1436,7 +1486,7 @@ export function PublicoPage() {
                         >
                           {formatearMonedaMXN(precioMostrado)}
                         </p>
-                        {item.controlar_stock && !agotado && (
+                        {isControlarInventarioItem(item) && !agotado && (
                           <p className="text-[11px] text-slate-500">
                             {item.stock_actual} disponibles
                           </p>
@@ -1699,7 +1749,7 @@ export function PublicoPage() {
                           item.id
                         );
                         const limitReached =
-                          item.controlar_stock &&
+                          isControlarInventarioItem(item) &&
                           totalItemQty >= item.stock_actual;
                         return (
                           <li
@@ -2275,8 +2325,10 @@ export function PublicoPage() {
         identidad={identidad}
         datosCobro={datosCobro}
         catalogo={catalogo}
+        agendaActiva={agendaCitasActivo}
         hasStickyCartBar={totalUnidades > 0}
         hiddenByModal={cartOpen || citaModalOpen}
+        onCatalogRefresh={refreshCatalogoSilent}
       />
     </div>
   );

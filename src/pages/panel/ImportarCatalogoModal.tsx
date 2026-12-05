@@ -224,9 +224,12 @@ export function ImportarCatalogoModal({
         Math.round(Number(row.costo_insumo || 0) * 100) / 100
       ),
       controlar_stock: Boolean(row.controlar_stock),
+      controlar_inventario: Boolean(row.controlar_stock),
       stock_actual: row.controlar_stock
         ? Math.max(0, Math.floor(Number(row.stock_actual || 0)))
         : 0,
+      stock_minimo: 3,
+      unidad_medida: 'piezas',
       descripcion: row.descripcion.trim() || null,
       atributos_extra: null,
       activo: true,

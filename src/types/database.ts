@@ -19,6 +19,20 @@ export type EstadoOrden =
   | 'listo'
   | 'entregado';
 
+export type OrigenOrden = 'chat_ia' | 'tienda' | 'pos';
+
+export type TipoEntregaOrden = 'mostrador' | 'delivery' | 'cita';
+
+export type EstadoEstacionOrden =
+  | 'nuevo'
+  | 'en_preparacion'
+  | 'listo_entrega'
+  | 'en_camino'
+  | 'entregado'
+  | 'cancelado';
+
+export type UnidadMedidaInventario = 'piezas' | 'litros' | 'kg';
+
 export type MetodoPago = 'efectivo' | 'transferencia' | 'tarjeta';
 
 export type EstatusPagoOrden = 'pagado' | 'pendiente' | 'anticipo';
@@ -95,7 +109,7 @@ export interface BloquesActivosEmpresa {
 
 export type EstadoCita = 'pendiente' | 'confirmada' | 'completada' | 'cancelada';
 
-export type OrigenCita = 'panel' | 'tienda_publica';
+export type OrigenCita = 'panel' | 'tienda_publica' | 'chat_ia';
 
 export interface IdentidadVisualEmpresa {
   logo_url?: string;
@@ -209,7 +223,10 @@ export interface Database {
           precio: number;
           costo_insumo: number;
           controlar_stock: boolean;
+          controlar_inventario?: boolean;
           stock_actual: number;
+          stock_minimo?: number;
+          unidad_medida?: string;
           atributos_extra: Json | null;
           activo: boolean;
           created_at?: string;
@@ -225,7 +242,10 @@ export interface Database {
           precio: number;
           costo_insumo?: number;
           controlar_stock?: boolean;
+          controlar_inventario?: boolean;
           stock_actual?: number;
+          stock_minimo?: number;
+          unidad_medida?: string;
           atributos_extra?: Json | null;
           activo?: boolean;
           created_at?: string;
@@ -241,7 +261,10 @@ export interface Database {
           precio?: number;
           costo_insumo?: number;
           controlar_stock?: boolean;
+          controlar_inventario?: boolean;
           stock_actual?: number;
+          stock_minimo?: number;
+          unidad_medida?: string;
           atributos_extra?: Json | null;
           activo?: boolean;
           created_at?: string;
@@ -263,6 +286,11 @@ export interface Database {
           empresa_id: string;
           folio_ticket: string;
           estado: EstadoOrden;
+          origen?: OrigenOrden;
+          tipo_entrega?: TipoEntregaOrden;
+          estado_estacion?: EstadoEstacionOrden;
+          direccion_entrega?: string | null;
+          hora_programada?: string | null;
           cliente_nombre: string | null;
           cliente_celular: string | null;
           metodo_pago: MetodoPago;
@@ -281,6 +309,11 @@ export interface Database {
           empresa_id: string;
           folio_ticket: string;
           estado?: EstadoOrden;
+          origen?: OrigenOrden;
+          tipo_entrega?: TipoEntregaOrden;
+          estado_estacion?: EstadoEstacionOrden;
+          direccion_entrega?: string | null;
+          hora_programada?: string | null;
           cliente_nombre?: string | null;
           cliente_celular?: string | null;
           metodo_pago?: MetodoPago;
@@ -299,6 +332,11 @@ export interface Database {
           empresa_id?: string;
           folio_ticket?: string;
           estado?: EstadoOrden;
+          origen?: OrigenOrden;
+          tipo_entrega?: TipoEntregaOrden;
+          estado_estacion?: EstadoEstacionOrden;
+          direccion_entrega?: string | null;
+          hora_programada?: string | null;
           cliente_nombre?: string | null;
           cliente_celular?: string | null;
           metodo_pago?: MetodoPago;
@@ -472,6 +510,51 @@ export interface Database {
           },
         ];
       };
+      alertas_inventario: {
+        Row: {
+          id: string;
+          empresa_id: string;
+          item_id: string | null;
+          mensaje: string;
+          stock_restante: number;
+          leida: boolean;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          empresa_id: string;
+          item_id?: string | null;
+          mensaje: string;
+          stock_restante: number;
+          leida?: boolean;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          empresa_id?: string;
+          item_id?: string | null;
+          mensaje?: string;
+          stock_restante?: number;
+          leida?: boolean;
+          created_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'alertas_inventario_empresa_id_fkey';
+            columns: ['empresa_id'];
+            isOneToOne: false;
+            referencedRelation: 'empresas';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'alertas_inventario_item_id_fkey';
+            columns: ['item_id'];
+            isOneToOne: false;
+            referencedRelation: 'catalogo_items';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -515,6 +598,51 @@ export interface Database {
           hora: string;
         }[];
       };
+      get_citas_ocupadas_semana: {
+        Args: {
+          p_empresa_id: string;
+          p_fecha_inicio?: string;
+          p_dias?: number;
+        };
+        Returns: {
+          fecha: string;
+          hora: string;
+        }[];
+      };
+      registrar_orden_y_descontar_stock: {
+        Args: {
+          p_empresa_id: string;
+          p_cliente_nombre?: string | null;
+          p_cliente_celular?: string | null;
+          p_origen?: string;
+          p_tipo_entrega?: string;
+          p_direccion_entrega?: string | null;
+          p_hora_programada?: string | null;
+          p_metodo_pago?: string;
+          p_estatus_pago?: string;
+          p_items?: Json;
+          p_subtotal?: number;
+          p_total?: number;
+          p_notas?: string | null;
+          p_folio_ticket?: string | null;
+          p_detalles_json?: Json;
+          p_creado_por?: string | null;
+        };
+        Returns: Json;
+      };
+      registrar_cita_autonoma: {
+        Args: {
+          p_empresa_id: string;
+          p_fecha: string;
+          p_hora: string;
+          p_cliente_nombre: string;
+          p_cliente_celular?: string;
+          p_servicio_id?: string | null;
+          p_servicio_nombre?: string | null;
+          p_notas?: string | null;
+        };
+        Returns: Json;
+      };
     };
     Enums: {
       rol_usuario: RolUsuario;
@@ -535,3 +663,5 @@ export type MovimientoFinanciero =
 export type Cita = Database['public']['Tables']['citas']['Row'];
 export type CitaInsert = Database['public']['Tables']['citas']['Insert'];
 export type CitaUpdate = Database['public']['Tables']['citas']['Update'];
+export type AlertaInventario =
+  Database['public']['Tables']['alertas_inventario']['Row'];
