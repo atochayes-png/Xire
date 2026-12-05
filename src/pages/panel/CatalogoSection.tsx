@@ -35,9 +35,12 @@ import {
   mergeIdentidadVisual,
   parseIdentidadVisual,
   resolveCatalogoVisualFile,
+  resolveImageExtension,
+  uploadXireMediaCatalogoPortada,
   uploadXireMediaCatalogoVisual,
   uploadXireMediaImage,
 } from '@/lib/branding';
+import { renderPdfFirstPageToPngBlob } from '@/lib/pdfCover';
 import {
   buildAtributosExtraConVariantes,
   getPrecioYVariantesItem,
@@ -124,7 +127,10 @@ export function CatalogoSection({
   const [visualesOpen, setVisualesOpen] = useState(true);
   const [visualTitle, setVisualTitle] = useState('');
   const [visualFile, setVisualFile] = useState<File | null>(null);
+  const [visualCoverFile, setVisualCoverFile] = useState<File | null>(null);
   const [uploadingVisual, setUploadingVisual] = useState(false);
+  const [updatingCoverId, setUpdatingCoverId] = useState<string | null>(null);
+  const [coverTargetId, setCoverTargetId] = useState<string | null>(null);
   const [savingVisualOrder, setSavingVisualOrder] = useState(false);
   const [visualError, setVisualError] = useState<string | null>(null);
   const [visualSuccess, setVisualSuccess] = useState<string | null>(null);
@@ -132,6 +138,9 @@ export function CatalogoSection({
     useState<CatalogoVisualItem | null>(null);
   const [deletingVisual, setDeletingVisual] = useState(false);
   const visualInputRef = useRef<HTMLInputElement | null>(null);
+  const visualCoverInputRef = useRef<HTMLInputElement | null>(null);
+  const editCoverInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfCoverCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Modal Crear / Editar producto
   const [modalOpen, setModalOpen] = useState(false);
@@ -526,6 +535,9 @@ export function CatalogoSection({
     }
 
     setVisualFile(file);
+    if (resolved.tipo !== 'pdf') {
+      setVisualCoverFile(null);
+    }
     if (!visualTitle.trim()) {
       const cleanName = file.name
         .replace(/\.[^.]+$/, '')
@@ -535,6 +547,76 @@ export function CatalogoSection({
         setVisualTitle(cleanName);
       }
     }
+  }
+
+  function handleVisualCoverSelect(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !esDueno) return;
+
+    setVisualError(null);
+    if (!resolveImageExtension(file)) {
+      setVisualError('La portada debe ser una imagen PNG, JPG o WEBP.');
+      return;
+    }
+    setVisualCoverFile(file);
+  }
+
+  function handleOpenEditCover(docId: string) {
+    if (!esDueno || updatingCoverId) return;
+    setCoverTargetId(docId);
+    editCoverInputRef.current?.click();
+  }
+
+  async function handleExistingPdfCoverChange(
+    event: ChangeEvent<HTMLInputElement>
+  ) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    const targetId = coverTargetId;
+    setCoverTargetId(null);
+
+    if (!file || !targetId || !esDueno) return;
+
+    setVisualError(null);
+    setVisualSuccess(null);
+    if (!resolveImageExtension(file)) {
+      setVisualError('La portada debe ser una imagen PNG, JPG o WEBP.');
+      return;
+    }
+
+    const docActual = catalogosVisuales.find((d) => d.id === targetId);
+    if (!docActual) return;
+
+    setUpdatingCoverId(targetId);
+
+    const { publicUrl: nuevaPortadaUrl, error: coverUploadErr } =
+      await uploadXireMediaCatalogoPortada(file, empresaId);
+
+    if (coverUploadErr || !nuevaPortadaUrl) {
+      setVisualError(coverUploadErr ?? 'No se pudo subir la imagen de portada.');
+      setUpdatingCoverId(null);
+      return;
+    }
+
+    const nextList = catalogosVisuales.map((doc) =>
+      doc.id === targetId ? { ...doc, portada_url: nuevaPortadaUrl } : doc
+    );
+    const dbError = await saveCatalogosVisualesList(nextList);
+
+    if (dbError) {
+      await deleteXireMediaFileByUrl(nuevaPortadaUrl, empresaId);
+      setVisualError(`No se pudo guardar la portada: ${dbError}`);
+      setUpdatingCoverId(null);
+      return;
+    }
+
+    if (docActual.portada_url) {
+      await deleteXireMediaFileByUrl(docActual.portada_url, empresaId);
+    }
+
+    setUpdatingCoverId(null);
+    setVisualSuccess(`Portada actualizada para "${docActual.titulo}".`);
   }
 
   async function saveCatalogosVisualesList(
@@ -590,11 +672,35 @@ export function CatalogoSection({
       return;
     }
 
+    let portadaUrl: string | undefined;
+    if (tipo === 'pdf') {
+      if (visualCoverFile) {
+        const { publicUrl: manualPortada } =
+          await uploadXireMediaCatalogoPortada(visualCoverFile, empresaId);
+        if (manualPortada) {
+          portadaUrl = manualPortada;
+        }
+      } else if (pdfCoverCanvasRef.current) {
+        const pngBlob = await renderPdfFirstPageToPngBlob(
+          visualFile,
+          pdfCoverCanvasRef.current
+        );
+        if (pngBlob) {
+          const { publicUrl: autoPortada } =
+            await uploadXireMediaCatalogoPortada(pngBlob, empresaId);
+          if (autoPortada) {
+            portadaUrl = autoPortada;
+          }
+        }
+      }
+    }
+
     const nuevoDoc: CatalogoVisualItem = {
       id: `cat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       titulo: tituloLimpio,
       url: publicUrl,
       tipo,
+      ...(portadaUrl ? { portada_url: portadaUrl } : {}),
     };
 
     const nextList = [...catalogosVisuales, nuevoDoc];
@@ -602,6 +708,9 @@ export function CatalogoSection({
 
     if (dbError) {
       await deleteXireMediaFileByUrl(publicUrl, empresaId);
+      if (portadaUrl) {
+        await deleteXireMediaFileByUrl(portadaUrl, empresaId);
+      }
       setVisualError(
         `No se pudo guardar en tu empresa: ${dbError}`
       );
@@ -611,9 +720,10 @@ export function CatalogoSection({
 
     setVisualTitle('');
     setVisualFile(null);
+    setVisualCoverFile(null);
     setUploadingVisual(false);
     setVisualSuccess(
-      `Catálogo "${tituloLimpio}" publicado correctamente en tu tienda pública.`
+      `Catálogo "${tituloLimpio}" publicado correctamente${portadaUrl ? ' con portada visual' : ''} en tu tienda pública.`
     );
   }
 
@@ -652,6 +762,10 @@ export function CatalogoSection({
       setVisualError(storageError);
       setDeletingVisual(false);
       return;
+    }
+
+    if (visualDeleteTarget.portada_url) {
+      await deleteXireMediaFileByUrl(visualDeleteTarget.portada_url, empresaId);
     }
 
     const nextList = catalogosVisuales.filter(
@@ -755,6 +869,18 @@ export function CatalogoSection({
 
         {visualesOpen && (
           <div className="space-y-4 p-5">
+            <canvas
+              ref={pdfCoverCanvasRef}
+              className="hidden"
+              aria-hidden="true"
+            />
+            <input
+              ref={editCoverInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={(e) => void handleExistingPdfCoverChange(e)}
+              className="hidden"
+            />
             {visualError && (
               <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -835,20 +961,54 @@ export function CatalogoSection({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500">
-                    Sugerencias:
-                  </span>
-                  {TITULOS_VISUALES_SUGERIDOS.map((sug) => (
-                    <button
-                      key={sug}
-                      type="button"
-                      onClick={() => setVisualTitle(sug)}
-                      className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100"
-                    >
-                      {sug}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500">
+                      Sugerencias:
+                    </span>
+                    {TITULOS_VISUALES_SUGERIDOS.map((sug) => (
+                      <button
+                        key={sug}
+                        type="button"
+                        onClick={() => setVisualTitle(sug)}
+                        className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100"
+                      >
+                        {sug}
+                      </button>
+                    ))}
+                  </div>
+
+                  {visualFile && resolveCatalogoVisualFile(visualFile)?.tipo === 'pdf' && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={visualCoverInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={handleVisualCoverSelect}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingVisual}
+                        onClick={() => visualCoverInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      >
+                        <ImageIcon className="h-3 w-3 text-slate-500" />
+                        {visualCoverFile
+                          ? `Portada: ${visualCoverFile.name}`
+                          : 'Portada personalizada (opcional · si no, usa pág. 1)'}
+                      </button>
+                      {visualCoverFile && (
+                        <button
+                          type="button"
+                          onClick={() => setVisualCoverFile(null)}
+                          className="text-[11px] font-semibold text-rose-600 hover:underline"
+                        >
+                          Usar pág. 1
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </form>
             ) : (
@@ -877,6 +1037,12 @@ export function CatalogoSection({
                           <img
                             src={doc.url}
                             alt={doc.titulo}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : doc.portada_url ? (
+                          <img
+                            src={doc.portada_url}
+                            alt={`Portada de ${doc.titulo}`}
                             className="h-full w-full object-cover"
                           />
                         ) : (
@@ -923,6 +1089,22 @@ export function CatalogoSection({
 
                       {esDueno && (
                         <div className="flex items-center gap-1">
+                          {doc.tipo === 'pdf' && (
+                            <button
+                              type="button"
+                              disabled={updatingCoverId === doc.id}
+                              onClick={() => handleOpenEditCover(doc.id)}
+                              title="Subir o cambiar imagen de portada"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              {updatingCoverId === doc.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <ImageIcon className="h-3 w-3" />
+                              )}
+                              {doc.portada_url ? 'Portada' : '+ Portada'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={idx === 0 || savingVisualOrder}

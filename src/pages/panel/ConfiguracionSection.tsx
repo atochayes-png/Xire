@@ -29,6 +29,11 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
+  buildChatXireContextPayload,
+  buildFallbackPromptGenerado,
+  buildPlantillaPromptNegocio,
+} from '@/lib/asistente';
+import {
   DEFAULT_ASISTENTE_NOMBRE,
   DEFAULT_BRAND_ACCENT,
   DEFAULT_BRAND_PRIMARY,
@@ -58,6 +63,7 @@ import { leerJsonObjeto } from '@/lib/format';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type {
+  CatalogoItem,
   Empresa,
   HorarioDiaConfig,
   HorarioDiaSemana,
@@ -69,6 +75,7 @@ import type {
 interface ConfiguracionSectionProps {
   empresa: Empresa;
   perfil: PerfilUsuario;
+  catalogo?: CatalogoItem[];
   onRefreshData: () => Promise<void>;
 }
 
@@ -106,6 +113,7 @@ const TONOS_ASISTENTE: {
 export function ConfiguracionSection({
   empresa,
   perfil,
+  catalogo = [],
   onRefreshData,
 }: ConfiguracionSectionProps) {
   const esDueno = perfil.rol === 'dueno';
@@ -144,6 +152,8 @@ export function ConfiguracionSection({
   const [tieneEnvio, setTieneEnvio] = useState(false);
   const [detallesEnvio, setDetallesEnvio] = useState('');
   const [reglasNegocio, setReglasNegocio] = useState('');
+  const [promptNegocio, setPromptNegocio] = useState('');
+  const [generatingPrompt, setGeneratingPrompt] = useState(false);
 
   // Bloques activos (Agenda / Citas)
   const [agendaCitasActivo, setAgendaCitasActivo] = useState(false);
@@ -198,6 +208,10 @@ export function ConfiguracionSection({
     setTieneEnvio(asistente.tiene_envio);
     setDetallesEnvio(asistente.detalles_envio);
     setReglasNegocio(asistente.reglas_negocio);
+    setPromptNegocio(
+      asistente.prompt_negocio?.trim() ||
+        buildPlantillaPromptNegocio(empresa.nombre, empresa.giro)
+    );
 
     setAgendaCitasActivo(Boolean(bloques.agenda_citas));
   }, [empresa]);
@@ -345,6 +359,91 @@ export function ConfiguracionSection({
     });
   }
 
+  async function handleGeneratePromptWithAI() {
+    if (!esDueno || generatingPrompt) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setGeneratingPrompt(true);
+
+    const identidadActual = parseIdentidadVisual(empresa.identidad_visual);
+    const cobroActual = {
+      banco: banco.trim(),
+      clabe: clabe.replace(/\D/g, ''),
+      titular: titular.trim(),
+    };
+
+    const payloadContext = buildChatXireContextPayload({
+      empresaNombre: empresa.nombre,
+      giro: empresa.giro,
+      identidad: {
+        ...identidadActual,
+        whatsapp: extraerDiezDigitosMX(whatsapp.trim()) ?? identidadActual.whatsapp,
+        ubicacion: ubicacion.trim(),
+        mensaje_bienvenida: mensajeBienvenida.trim(),
+        entrenamiento_asistente: {
+          activo: asistenteActivo,
+          nombre_asistente: nombreAsistente.trim() || DEFAULT_ASISTENTE_NOMBRE,
+          tono: tonoAsistente,
+          horarios: resumenHorariosGenerado,
+          horarios_estructurados: horariosEstructurados,
+          tiene_envio: tieneEnvio,
+          detalles_envio: detallesEnvio.trim(),
+          reglas_negocio: reglasNegocio.trim(),
+          prompt_negocio: promptNegocio.trim(),
+        },
+      },
+      datosCobro: cobroActual,
+      catalogo,
+      horariosEstructuradosOverride: horariosEstructurados,
+    });
+
+    try {
+      const response = await fetch('/api/chat-xire', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'generar_prompt',
+          context: payloadContext,
+        }),
+      });
+
+      const data = (await response.json().catch(() => null)) as {
+        ok?: boolean;
+        prompt?: string;
+      } | null;
+
+      if (response.ok && data?.ok && typeof data.prompt === 'string' && data.prompt.trim()) {
+        setPromptNegocio(data.prompt.trim());
+        setSuccessMsg(
+          'Instrucciones redactadas con IA listas. Revísalas y haz clic en "Guardar cambios" para aplicarlas.'
+        );
+        setGeneratingPrompt(false);
+        return;
+      }
+    } catch {
+      // Fallback local sin costo si el endpoint no está disponible o sin API Key
+    }
+
+    const fallbackPrompt = buildFallbackPromptGenerado({
+      empresaNombre: empresa.nombre,
+      giro: empresa.giro,
+      horariosEstructurados,
+      tieneEnvio,
+      detallesEnvio,
+      ubicacion,
+      reglasNegocio,
+      notaActual: promptNegocio,
+      catalogo,
+      catalogosVisuales: identidadActual.catalogos_visuales,
+    });
+
+    setPromptNegocio(fallbackPrompt);
+    setSuccessMsg(
+      'Instrucciones generadas con tus datos reales (modo respaldo local). Haz clic en "Guardar cambios" para guardarlas.'
+    );
+    setGeneratingPrompt(false);
+  }
+
   async function handleSaveConfig(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!esDueno) return;
@@ -403,6 +502,7 @@ export function ConfiguracionSection({
           tiene_envio: tieneEnvio,
           detalles_envio: detallesEnvio.trim(),
           reglas_negocio: reglasNegocio.trim(),
+          prompt_negocio: promptNegocio.trim(),
         },
       }
     );
@@ -1432,6 +1532,59 @@ export function ConfiguracionSection({
                   className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
                 />
               </div>
+            </div>
+
+            {/* Caja Autoservicio: Conocimiento / Prompt del Negocio */}
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 lg:col-span-12">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <label
+                    htmlFor="xire-prompt-negocio"
+                    className="block text-xs font-bold text-slate-900"
+                  >
+                    Conocimiento e instrucciones del negocio (Prompt de entrenamiento)
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Define cómo debe atender, qué destacar y cómo cerrar ventas tu asistente. Se prellena según tu giro para evitar empezar en blanco.
+                  </p>
+                </div>
+
+                {esDueno && (
+                  <button
+                    type="button"
+                    disabled={generatingPrompt || saving}
+                    onClick={() => void handleGeneratePromptWithAI()}
+                    style={{
+                      backgroundColor: hexToRgba(previewAccent, 0.12),
+                      borderColor: hexToRgba(previewAccent, 0.35),
+                      color: previewPrimary,
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold shadow-2xs transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {generatingPrompt ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Redactando con IA...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3.5 w-3.5" />
+                        ✨ Generar / Mejorar instrucciones con IA
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <textarea
+                id="xire-prompt-negocio"
+                rows={5}
+                disabled={!esDueno}
+                value={promptNegocio}
+                onChange={(e) => setPromptNegocio(e.target.value)}
+                placeholder="Describe el estilo de atención, productos estrella, promociones vigentes y cómo guiar al cliente a comprar o agendar..."
+                className="mt-3 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-100 disabled:text-slate-500"
+              />
             </div>
           </div>
         </section>

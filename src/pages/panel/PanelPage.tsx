@@ -621,6 +621,7 @@ export function PanelPage() {
             <ConfiguracionSection
               empresa={empresa}
               perfil={perfil}
+              catalogo={catalogo}
               onRefreshData={() => loadPanelData(true)}
             />
           )}

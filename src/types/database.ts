@@ -58,6 +58,7 @@ export interface CatalogoVisualItem {
   titulo: string;
   url: string;
   tipo: CatalogoVisualTipo;
+  portada_url?: string;
 }
 
 export type TonoAsistente = 'elegante' | 'amigable' | 'directo';
@@ -84,6 +85,7 @@ export interface EntrenamientoAsistente {
   tiene_envio: boolean;
   detalles_envio: string;
   reglas_negocio: string;
+  prompt_negocio: string;
 }
 
 export interface BloquesActivosEmpresa {

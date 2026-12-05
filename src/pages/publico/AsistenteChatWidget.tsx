@@ -18,9 +18,12 @@ import {
 import {
   ASISTENTE_QUICK_CHIPS,
   buildAsistenteWhatsAppUrl,
+  buildChatXireContextPayload,
   buildSaludoInicialAsistente,
+  detectarAdjuntosAsistente,
   generarRespuestaAsistente,
   type AsistenteChipId,
+  type AsistenteContext,
   type AsistenteReply,
 } from '@/lib/asistente';
 import {
@@ -35,6 +38,7 @@ import type { CatalogoItem, CatalogoVisualTipo } from '@/types/database';
 interface AsistenteChatWidgetProps {
   empresaId: string;
   empresaNombre: string;
+  empresaGiro?: string | null;
   identidad: IdentidadVisualParsed;
   datosCobro: DatosCobroParsed;
   catalogo: CatalogoItem[];
@@ -72,6 +76,7 @@ function buildDownloadHref(
 export function AsistenteChatWidget({
   empresaId,
   empresaNombre,
+  empresaGiro = null,
   identidad,
   datosCobro,
   catalogo,
@@ -88,6 +93,7 @@ export function AsistenteChatWidget({
   const [open, setOpen] = useState(false);
   const [inputText, setInputText] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [isTyping, setIsTyping] = useState(false);
   const [copiedClabeMsgId, setCopiedClabeMsgId] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -126,6 +132,7 @@ export function AsistenteChatWidget({
         },
       ]);
       setInputText('');
+      setIsTyping(false);
     }
   }, [empresaId, saludoInicial]);
 
@@ -141,7 +148,7 @@ export function AsistenteChatWidget({
   useEffect(() => {
     if (!open) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, open]);
+  }, [messages, open, isTyping]);
 
   const userQueries = useMemo(
     () => messages.filter((m) => m.role === 'user').map((m) => m.text),
@@ -163,44 +170,103 @@ export function AsistenteChatWidget({
     return null;
   }
 
-  function sendQuery(queryText: string, chipId?: AsistenteChipId) {
+  async function sendQuery(queryText: string, chipId?: AsistenteChipId) {
     const clean = queryText.trim();
-    if (!clean) return;
-
-    const reply = generarRespuestaAsistente(
-      clean,
-      {
-        empresaNombre,
-        identidad,
-        datosCobro,
-        catalogo,
-      },
-      chipId
-    );
+    if (!clean || isTyping) return;
 
     const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `u-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      text: clean,
+    };
+
+    const recentHistory = messages.slice(-8).map((m) => ({
+      role: m.role,
+      text: m.text,
+    }));
+
+    setMessages((prev) => [...prev, userMsg]);
+    setIsTyping(true);
+
+    const ctx: AsistenteContext = {
+      empresaNombre,
+      giro: empresaGiro,
+      identidad,
+      datosCobro,
+      catalogo,
+    };
+
+    let reply: AsistenteReply | null = null;
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
+
+    try {
+      const response = await fetch('/api/chat-xire', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          mode: 'chat',
+          message: clean,
+          history: recentHistory,
+          context: buildChatXireContextPayload({
+            empresaNombre,
+            giro: empresaGiro,
+            identidad,
+            datosCobro,
+            catalogo,
+          }),
+        }),
+      });
+
+      const data = (await response.json().catch(() => null)) as {
+        ok?: boolean;
+        reply?: string;
+      } | null;
+
+      if (
+        response.ok &&
+        data?.ok &&
+        typeof data.reply === 'string' &&
+        data.reply.trim()
+      ) {
+        const adjuntos = detectarAdjuntosAsistente(clean, ctx, chipId);
+        reply = {
+          text: data.reply.trim(),
+          ...adjuntos,
+        };
+      }
+    } catch {
+      // Respaldo automático local sin costo
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+
+    if (!reply) {
+      reply = generarRespuestaAsistente(clean, ctx, chipId);
+    }
+
+    const replyNow = Date.now();
     setMessages((prev) => [
       ...prev,
       {
-        id: `u-${now}-${Math.random().toString(36).slice(2, 6)}`,
-        role: 'user',
-        text: clean,
-      },
-      {
-        id: `a-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        id: `a-${replyNow}-${Math.random().toString(36).slice(2, 6)}`,
         role: 'assistant',
         text: reply.text,
         reply,
       },
     ]);
+    setIsTyping(false);
   }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!inputText.trim()) return;
+    if (!inputText.trim() || isTyping) return;
     const query = inputText;
     setInputText('');
-    sendQuery(query);
+    void sendQuery(query);
   }
 
   async function handleCopyClabe(msgId: string, clabe: string) {
@@ -541,13 +607,14 @@ export function AsistenteChatWidget({
                         <button
                           key={chip.id}
                           type="button"
-                          onClick={() => sendQuery(chip.query, chip.id)}
+                          disabled={isTyping}
+                          onClick={() => void sendQuery(chip.query, chip.id)}
                           style={{
                             borderColor: 'var(--brand-accent)',
                             color: 'var(--brand-primary)',
                             backgroundColor: 'var(--brand-accent-soft)',
                           }}
-                          className="rounded-full border px-3 py-1.5 text-[11px] font-semibold transition hover:brightness-95 active:scale-95"
+                          className="rounded-full border px-3 py-1.5 text-[11px] font-semibold transition hover:brightness-95 active:scale-95 disabled:opacity-50"
                         >
                           {chip.label}
                         </button>
@@ -557,6 +624,19 @@ export function AsistenteChatWidget({
                 </div>
               );
             })}
+
+            {isTyping && (
+              <div className="flex justify-start">
+                <div className="inline-flex items-center gap-2 rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-3.5 py-2 text-xs text-slate-500 shadow-2xs">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400 [animation-delay:-0.2s]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400 [animation-delay:-0.1s]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400" />
+                  </span>
+                  <span>Escribiendo...</span>
+                </div>
+              </div>
+            )}
             <div ref={messagesEndRef} />
           </div>
 
@@ -567,8 +647,9 @@ export function AsistenteChatWidget({
                 <button
                   key={chip.id}
                   type="button"
-                  onClick={() => sendQuery(chip.query, chip.id)}
-                  className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100"
+                  disabled={isTyping}
+                  onClick={() => void sendQuery(chip.query, chip.id)}
+                  className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
                 >
                   {chip.label}
                 </button>
@@ -590,7 +671,7 @@ export function AsistenteChatWidget({
             />
             <button
               type="submit"
-              disabled={!inputText.trim()}
+              disabled={!inputText.trim() || isTyping}
               style={{
                 backgroundColor: 'var(--brand-accent)',
                 color: 'var(--brand-accent-fg)',

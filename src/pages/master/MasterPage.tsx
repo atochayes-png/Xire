@@ -21,7 +21,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { mergeBloquesActivos, parseBloquesActivos } from '@/lib/branding';
+import { buildPlantillaPromptNegocio } from '@/lib/asistente';
+import {
+  DEFAULT_ENTRENAMIENTO_ASISTENTE,
+  mergeBloquesActivos,
+  parseBloquesActivos,
+} from '@/lib/branding';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type { Empresa, Json } from '@/types/database';
@@ -331,6 +336,19 @@ export function MasterPage() {
       setCreating(false);
       return;
     }
+
+    const initialPrompt = buildPlantillaPromptNegocio(cleanNombre, cleanGiro);
+    await supabase
+      .from('empresas')
+      .update({
+        identidad_visual: {
+          entrenamiento_asistente: {
+            ...DEFAULT_ENTRENAMIENTO_ASISTENTE,
+            prompt_negocio: initialPrompt,
+          },
+        } as unknown as Json,
+      })
+      .eq('slug', cleanSlug);
 
     await fetchDashboardData();
 

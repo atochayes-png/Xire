@@ -7,12 +7,14 @@ import {
 import { getPrecioYVariantesItem } from '@/lib/catalogo';
 import { formatearMonedaMXN } from '@/lib/format';
 import {
+  generarTextoResumenHorarios,
   obtenerEstadoHorarioEnVivo,
   type EstadoHorarioEnVivo,
 } from '@/lib/horarios';
 import type {
   CatalogoItem,
   CatalogoVisualItem,
+  HorarioDiaConfig,
   TonoAsistente,
 } from '@/types/database';
 
@@ -64,9 +66,69 @@ export interface AsistenteReply {
 
 export interface AsistenteContext {
   empresaNombre: string;
+  giro?: string | null;
   identidad: IdentidadVisualParsed;
   datosCobro: DatosCobroParsed;
   catalogo: CatalogoItem[];
+}
+
+export type CategoriaGiroPlantilla =
+  | 'comida'
+  | 'comercio'
+  | 'servicios'
+  | 'universal';
+
+export function clasificarGiroPlantilla(
+  giro: string | null | undefined
+): CategoriaGiroPlantilla {
+  const norm = normalizarTextoAsistente(giro ?? '');
+  if (!norm) return 'universal';
+
+  if (
+    /(alimento|comida|bebida|restaur|taquer|cafe|cafeter|pizz|panad|pastel|cocina|antoj|sushi|hamburg|fonda|loncher|bar|marisc|postre|helad)/.test(
+      norm
+    )
+  ) {
+    return 'comida';
+  }
+
+  if (
+    /(servicio|taller|salud|belleza|clinic|spa|estetica|barber|consult|repar|manten|gym|veterin|odont|salon|masaje|lavander|limpieza|agencia|despacho)/.test(
+      norm
+    )
+  ) {
+    return 'servicios';
+  }
+
+  if (
+    /(comercio|tienda|abarrot|boutique|ropa|zapater|ferret|refacc|papel|farmac|regal|distrib|venta|bazar|mercer|electron|muebl|super)/.test(
+      norm
+    )
+  ) {
+    return 'comercio';
+  }
+
+  return 'universal';
+}
+
+export function buildPlantillaPromptNegocio(
+  empresaNombre: string,
+  giro: string | null | undefined
+): string {
+  const nombre = empresaNombre.trim() || 'nuestro negocio';
+  const categoria = clasificarGiroPlantilla(giro);
+
+  switch (categoria) {
+    case 'comida':
+      return `Atiende a los clientes de ${nombre} con calidez y antojo, ayudándoles a conocer nuestros platillos, bebidas y precios reales del menú. Responde con claridad sobre horarios de apertura, tiempos de preparación, disponibilidad de envío a domicilio o recolección en sucursal y pagos en efectivo o transferencia SPEI. Nunca inventes platillos ni precios que no aparezcan en el catálogo; si buscan un pedido especial o para evento, invítalos con amabilidad a confirmarlo por WhatsApp.`;
+    case 'comercio':
+      return `Asesora a los clientes de ${nombre} para encontrar exactamente el producto que buscan, compartiendo precios reales, presentaciones, categorías y listas de precios disponibles. Aclara dudas sobre horarios de tienda, cobertura y costos de envío, ubicación y pagos en efectivo o transferencia SPEI. No inventes productos ni precios fuera del catálogo; si requieren existencias específicas, cotización especial o compra por volumen, invítalos a escribir por WhatsApp.`;
+    case 'servicios':
+      return `Orienta a los clientes de ${nombre} con trato amable y profesional sobre nuestros servicios, tarifas reales, tiempos de atención y recomendaciones previas. Comparte nuestra ubicación, horarios por día y facilidades para agendar cita o confirmar disponibilidad por WhatsApp. Nunca inventes precios ni horarios fuera de la información registrada; guía con claridad a quienes deseen apartar su lugar o cotizar un servicio a la medida.`;
+    case 'universal':
+    default:
+      return `Atiende a los clientes de ${nombre} de forma clara, cordial y resolutiva, brindando información exacta sobre nuestros productos o servicios, precios reales, horarios de atención, entregas, ubicación y pagos en efectivo o transferencia SPEI. Nunca inventes precios ni promociones que no estén registrados; cuando el cliente esté listo para pedir, agendar o pedir una cotización especial, invítalo amablemente a continuar por WhatsApp.`;
+  }
 }
 
 const STOP_WORDS = new Set([
@@ -172,31 +234,50 @@ function contieneFraseOToken(
   return false;
 }
 
-function hasCustomTextOverlap(
+function buscarFrasesRelevantesEnTexto(
   queryTokens: string[],
   targetText: string
-): boolean {
-  if (!targetText.trim()) return false;
+): string[] {
+  if (!targetText.trim()) return [];
   const meaningfulQuery = queryTokens.filter(
     (t) => t.length >= 4 && !STOP_WORDS.has(t)
   );
-  if (meaningfulQuery.length === 0) return false;
+  if (meaningfulQuery.length === 0) return [];
 
-  const targetTokens = new Set(
-    tokenizar(targetText).filter((t) => t.length >= 4 && !STOP_WORDS.has(t))
-  );
-  for (const qt of meaningfulQuery) {
-    if (targetTokens.has(qt)) return true;
-    for (const tt of targetTokens) {
-      if (
-        (qt.length >= 5 && tt.startsWith(qt.slice(0, 5))) ||
-        (tt.length >= 5 && qt.startsWith(tt.slice(0, 5)))
-      ) {
-        return true;
+  const sentences = targetText
+    .split(/(?<=[.!?\n])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 10);
+
+  const scored: { sentence: string; score: number }[] = [];
+
+  for (const sentence of sentences) {
+    const sentTokens = new Set(
+      tokenizar(sentence).filter((t) => t.length >= 4 && !STOP_WORDS.has(t))
+    );
+    let score = 0;
+    for (const qt of meaningfulQuery) {
+      if (sentTokens.has(qt)) {
+        score += 2;
+        continue;
+      }
+      for (const st of sentTokens) {
+        if (
+          (qt.length >= 5 && st.startsWith(qt.slice(0, 5))) ||
+          (st.length >= 5 && qt.startsWith(st.slice(0, 5)))
+        ) {
+          score += 1;
+          break;
+        }
       }
     }
+    if (score > 0) {
+      scored.push({ sentence, score });
+    }
   }
-  return false;
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 2).map((s) => s.sentence);
 }
 
 function buscarProductosEnCatalogo(
@@ -550,6 +631,11 @@ export function generarRespuestaAsistente(
     'cierra',
     'cerrado',
     'atencion',
+    'atienden',
+    'a que hora',
+    'que hora',
+    'cuando abren',
+    'hasta que hora',
     'lunes',
     'martes',
     'miercoles',
@@ -557,8 +643,7 @@ export function generarRespuestaAsistente(
     'viernes',
     'sabado',
     'domingo',
-    'cuando abren',
-    'hasta que hora',
+    'fin de semana',
   ]);
   if (matchesHorarios) return buildHorariosReply(ctx);
 
@@ -571,14 +656,21 @@ export function generarRespuestaAsistente(
     'entregas',
     'llevan',
     'mandan',
+    'mandar',
     'envian',
     'enviar',
+    'delivery',
+    'flete',
+    'paqueteria',
     'envio gratis',
     'costo de envio',
+    'costo envio',
     'zona',
     'zonas',
     'cobertura',
     'recoger',
+    'pasar a recoger',
+    'puedo pasar',
     'tarda',
     'tardan',
   ]);
@@ -586,8 +678,12 @@ export function generarRespuestaAsistente(
 
   const matchesUbicacion = contieneFraseOToken(normalized, tokens, [
     'ubicacion',
+    'ubicados',
+    'ubican',
     'direccion',
+    'domicilio',
     'donde estan',
+    'donde esta',
     'donde quedan',
     'donde se encuentran',
     'donde es',
@@ -598,6 +694,8 @@ export function generarRespuestaAsistente(
     'sucursal',
     'local',
     'tienda fisica',
+    'calle',
+    'colonia',
   ]);
   if (matchesUbicacion) return buildUbicacionReply(ctx);
 
@@ -605,6 +703,9 @@ export function generarRespuestaAsistente(
     'pago',
     'pagos',
     'pagar',
+    'como pago',
+    'forma de pago',
+    'formas de pago',
     'metodo',
     'metodos',
     'transferencia',
@@ -612,6 +713,7 @@ export function generarRespuestaAsistente(
     'spei',
     'clabe',
     'cuenta',
+    'datos bancarios',
     'banco',
     'bancarios',
     'tarjeta',
@@ -645,6 +747,7 @@ export function generarRespuestaAsistente(
     'mayoreo',
     'factura',
     'facturacion',
+    'facturan',
     'requisito',
     'requisitos',
     'faq',
@@ -656,13 +759,18 @@ export function generarRespuestaAsistente(
     'catalogos',
     'menu',
     'lista de precios',
+    'lista',
     'ver catalogos',
     'ver precios',
+    'precios',
     'pdf',
     'que venden',
     'que tienen',
+    'que manejan',
+    'productos',
+    'servicios',
   ]);
-  if (isGenericCatalogQuery && tokens.length <= 5) {
+  if (isGenericCatalogQuery && tokens.length <= 6) {
     return buildCatalogosReply(ctx);
   }
 
@@ -688,27 +796,58 @@ export function generarRespuestaAsistente(
     };
   }
 
-  // Coincidencia semántica con textos libres entrenados por el dueño
-  if (hasCustomTextOverlap(tokens, entrenamiento_asistente.reglas_negocio)) {
+  // Coincidencia semántica en prompt_negocio y textos entrenados por el dueño
+  const promptMatches = buscarFrasesRelevantesEnTexto(
+    tokens,
+    entrenamiento_asistente.prompt_negocio ?? ''
+  );
+  if (promptMatches.length > 0) {
+    return {
+      text: `${tonoText(tono, {
+        elegante: `Con gusto le comparto información de ${ctx.empresaNombre}:`,
+        amigable: `¡Claro! Te comparto esto sobre ${ctx.empresaNombre}:`,
+        directo: `Información de ${ctx.empresaNombre}:`,
+      })}\n\n${promptMatches.join(' ')}`,
+      suggestWhatsApp: true,
+      whatsappContextHint: rawQuery.trim(),
+    };
+  }
+
+  const reglasMatches = buscarFrasesRelevantesEnTexto(
+    tokens,
+    entrenamiento_asistente.reglas_negocio
+  );
+  if (reglasMatches.length > 0) {
     return buildReglasReply(ctx);
   }
-  if (hasCustomTextOverlap(tokens, entrenamiento_asistente.detalles_envio)) {
+  if (
+    buscarFrasesRelevantesEnTexto(tokens, entrenamiento_asistente.detalles_envio)
+      .length > 0
+  ) {
     return buildEnviosReply(ctx);
   }
-  if (hasCustomTextOverlap(tokens, entrenamiento_asistente.horarios)) {
+  if (
+    buscarFrasesRelevantesEnTexto(tokens, entrenamiento_asistente.horarios)
+      .length > 0
+  ) {
     return buildHorariosReply(ctx);
   }
 
-  // Saludos y agradecimientos cortos
+  // Saludos y agradecimientos naturales
   if (
-    tokens.length <= 4 &&
+    tokens.length <= 7 &&
     contieneFraseOToken(normalized, tokens, [
       'hola',
+      'buen dia',
       'buenos dias',
       'buenas tardes',
       'buenas noches',
+      'buenas',
       'que tal',
+      'que onda',
       'hey',
+      'hi',
+      'hello',
       'saludos',
     ])
   ) {
@@ -722,7 +861,7 @@ export function generarRespuestaAsistente(
   }
 
   if (
-    tokens.length <= 4 &&
+    tokens.length <= 5 &&
     contieneFraseOToken(normalized, tokens, [
       'gracias',
       'muchas gracias',
@@ -750,7 +889,9 @@ export function generarRespuestaAsistente(
   const isProductIntent = contieneFraseOToken(normalized, tokens, [
     'cuanto vale',
     'cuanto cuesta',
+    'cuanto',
     'precio',
+    'precios',
     'tienen',
     'tienes',
     'manejan',
@@ -758,14 +899,15 @@ export function generarRespuestaAsistente(
     'hay',
     'busco',
     'cotizar',
+    'costo',
   ]);
 
   if (isProductIntent) {
     return {
       text: tonoText(tono, {
-        elegante: `No encontré una coincidencia exacta para "${rawQuery.trim()}" en nuestro catálogo en línea. Le invito a consultar directamente por WhatsApp para verificar existencias o cotizarle.`,
-        amigable: `No encontré una coincidencia exacta para "${rawQuery.trim()}" en el catálogo en línea, pero mándanos un WhatsApp y con gusto te confirmamos precio y disponibilidad.`,
-        directo: `Sin coincidencias para "${rawQuery.trim()}" en el catálogo. Confirma disponibilidad y precio por WhatsApp.`,
+        elegante: `Por el momento no veo ese artículo exacto en nuestro catálogo en línea de ${ctx.empresaNombre}. Puede revisar nuestros catálogos descargables o consultarnos directamente por WhatsApp para cotizarle al instante.`,
+        amigable: `¡Con gusto te ayudo a cotizar! No encontré ese artículo exacto en el catálogo en línea, pero puedes revisar nuestras listas disponibles o mandarnos un WhatsApp y te confirmamos precio y existencias al momento.`,
+        directo: `Ese artículo no aparece en el catálogo en línea. Revisa las listas disponibles o confírmalo directo por WhatsApp.`,
       }),
       catalogos:
         ctx.identidad.catalogos_visuales.length > 0
@@ -778,13 +920,282 @@ export function generarRespuestaAsistente(
 
   return {
     text: tonoText(tono, {
-      elegante: `No cuento con una respuesta específica para "${rawQuery.trim()}". Puede usar los botones rápidos para consultar horarios, envíos, ubicación, pagos o catálogos, o bien escribirnos directamente por WhatsApp.`,
-      amigable: `Mmm, no estoy seguro de cómo responder a "${rawQuery.trim()}" 😅 Puedes tocar alguno de los botones de abajo (horarios, envíos, ubicación, pagos o precios) o escribirnos directo por WhatsApp.`,
-      directo: `No encontré información sobre "${rawQuery.trim()}". Usa las opciones rápidas o contáctanos directo por WhatsApp.`,
+      elegante: `Con todo gusto le asisto en ${ctx.empresaNombre}. Puede preguntarme por cualquier producto o precio, consultar nuestros horarios de hoy, envíos, ubicación o métodos de pago; si desea atención personalizada, estamos a un clic por WhatsApp.`,
+      amigable: `¡Con gusto te ayudo en ${ctx.empresaNombre}! 😊 Pregúntame por el nombre de cualquier producto o servicio, o usa los botones de abajo para ver horarios, envíos, ubicación, pagos o catálogos. También puedes escribirnos directo por WhatsApp.`,
+      directo: `Puedo darte precios del catálogo, horarios, envíos, ubicación y métodos de pago de ${ctx.empresaNombre}. Escribe lo que buscas, usa los botones rápidos o contáctanos por WhatsApp.`,
     }),
     suggestWhatsApp: true,
     whatsappContextHint: rawQuery.trim(),
   };
+}
+
+export function detectarAdjuntosAsistente(
+  rawQuery: string,
+  ctx: AsistenteContext,
+  chipId?: AsistenteChipId
+): Partial<AsistenteReply> {
+  if (chipId === 'horarios') {
+    return {
+      horarioEnVivo: obtenerEstadoHorarioEnVivo(
+        ctx.identidad.entrenamiento_asistente.horarios_estructurados
+      ),
+    };
+  }
+  if (chipId === 'ubicacion') {
+    const href = buildLocationMapsHref(
+      ctx.identidad.ubicacion,
+      ctx.identidad.maps_url
+    );
+    return href
+      ? { mapsLink: { url: href, label: 'Abrir en Google Maps' } }
+      : {};
+  }
+  if (chipId === 'pagos') {
+    const { banco, clabe, titular } = ctx.datosCobro;
+    return banco || clabe || titular ? { datosCobro: ctx.datosCobro } : {};
+  }
+  if (chipId === 'catalogos') {
+    return ctx.identidad.catalogos_visuales.length > 0
+      ? { catalogos: ctx.identidad.catalogos_visuales }
+      : {};
+  }
+
+  const normalized = normalizarTextoAsistente(rawQuery);
+  const tokens = tokenizar(rawQuery);
+  if (!normalized) return {};
+
+  const adjuntos: Partial<AsistenteReply> = {};
+
+  if (
+    contieneFraseOToken(normalized, tokens, [
+      'horario',
+      'horarios',
+      'abren',
+      'abre',
+      'abierto',
+      'cierran',
+      'cierra',
+      'cerrado',
+      'a que hora',
+      'que hora',
+      'lunes',
+      'martes',
+      'miercoles',
+      'jueves',
+      'viernes',
+      'sabado',
+      'domingo',
+    ])
+  ) {
+    adjuntos.horarioEnVivo = obtenerEstadoHorarioEnVivo(
+      ctx.identidad.entrenamiento_asistente.horarios_estructurados
+    );
+  }
+
+  if (
+    contieneFraseOToken(normalized, tokens, [
+      'ubicacion',
+      'ubicados',
+      'ubican',
+      'direccion',
+      'donde estan',
+      'donde esta',
+      'donde quedan',
+      'como llegar',
+      'mapa',
+      'maps',
+      'google maps',
+      'sucursal',
+    ])
+  ) {
+    const href = buildLocationMapsHref(
+      ctx.identidad.ubicacion,
+      ctx.identidad.maps_url
+    );
+    if (href) {
+      adjuntos.mapsLink = { url: href, label: 'Abrir en Google Maps' };
+    }
+  }
+
+  if (
+    contieneFraseOToken(normalized, tokens, [
+      'pago',
+      'pagos',
+      'pagar',
+      'transferencia',
+      'spei',
+      'clabe',
+      'banco',
+      'cuenta',
+      'metodo',
+      'metodos',
+    ])
+  ) {
+    const { banco, clabe, titular } = ctx.datosCobro;
+    if (banco || clabe || titular) {
+      adjuntos.datosCobro = ctx.datosCobro;
+    }
+  }
+
+  if (
+    contieneFraseOToken(normalized, tokens, [
+      'catalogo',
+      'catalogos',
+      'menu',
+      'lista de precios',
+      'pdf',
+    ]) &&
+    ctx.identidad.catalogos_visuales.length > 0
+  ) {
+    adjuntos.catalogos = ctx.identidad.catalogos_visuales;
+  }
+
+  const productos = buscarProductosEnCatalogo(rawQuery, ctx.catalogo);
+  if (productos.length > 0) {
+    adjuntos.productos = productos;
+  }
+
+  return adjuntos;
+}
+
+export function buildChatXireContextPayload(params: {
+  empresaNombre: string;
+  giro?: string | null;
+  identidad: IdentidadVisualParsed;
+  datosCobro: DatosCobroParsed;
+  catalogo: CatalogoItem[];
+  horariosEstructuradosOverride?: HorarioDiaConfig[];
+}) {
+  const {
+    empresaNombre,
+    giro,
+    identidad,
+    datosCobro,
+    catalogo,
+    horariosEstructuradosOverride,
+  } = params;
+  const entrenamiento = identidad.entrenamiento_asistente;
+  const horariosInput =
+    horariosEstructuradosOverride ?? entrenamiento.horarios_estructurados;
+  const horarioEnVivo = obtenerEstadoHorarioEnVivo(horariosInput);
+
+  const catalogoCompacto = catalogo.slice(0, 120).map((item) => {
+    const { precioBase, tieneVariantes, variantes } =
+      getPrecioYVariantesItem(item);
+    return {
+      nombre: item.nombre,
+      categoria: item.categoria?.trim() || 'General',
+      precioTexto: tieneVariantes
+        ? `Desde ${formatearMonedaMXN(precioBase)}`
+        : formatearMonedaMXN(Number(item.precio) || 0),
+      variantesTexto: tieneVariantes
+        ? variantes
+            .map((v) => `${v.etiqueta}: ${formatearMonedaMXN(v.precio)}`)
+            .join(' · ')
+        : undefined,
+      descripcion: item.descripcion?.trim() || undefined,
+      agotado: Boolean(item.controlar_stock && item.stock_actual <= 0),
+    };
+  });
+
+  return {
+    empresaNombre,
+    giro: giro ?? null,
+    ubicacion: identidad.ubicacion,
+    maps_url: identidad.maps_url,
+    whatsapp: identidad.whatsapp,
+    mensaje_bienvenida: identidad.mensaje_bienvenida,
+    asistente: {
+      nombre_asistente: entrenamiento.nombre_asistente,
+      tono: entrenamiento.tono,
+      prompt_negocio:
+        entrenamiento.prompt_negocio?.trim() ||
+        buildPlantillaPromptNegocio(empresaNombre, giro),
+      tiene_envio: entrenamiento.tiene_envio,
+      detalles_envio: entrenamiento.detalles_envio,
+      reglas_negocio: entrenamiento.reglas_negocio,
+    },
+    horarioEnVivo: {
+      abiertoAhora: horarioEnVivo.abiertoAhora,
+      mensajeCorto: horarioEnVivo.mensajeCorto,
+      detalleEstado: horarioEnVivo.detalleEstado,
+      desgloseDias: horarioEnVivo.desgloseDias.map((d) => ({
+        nombre: d.nombre,
+        textoHorario: d.textoHorario,
+      })),
+    },
+    datosCobro: {
+      banco: datosCobro.banco,
+      clabe: datosCobro.clabe,
+      titular: datosCobro.titular,
+    },
+    catalogo: catalogoCompacto,
+    catalogosVisuales: identidad.catalogos_visuales.map((v) => ({
+      titulo: v.titulo,
+      tipo: v.tipo,
+      url: v.url,
+    })),
+  };
+}
+
+export function buildFallbackPromptGenerado(params: {
+  empresaNombre: string;
+  giro?: string | null;
+  horariosEstructurados?: HorarioDiaConfig[];
+  tieneEnvio: boolean;
+  detallesEnvio: string;
+  ubicacion: string;
+  reglasNegocio: string;
+  notaActual: string;
+  catalogo: CatalogoItem[];
+  catalogosVisuales: CatalogoVisualItem[];
+}): string {
+  const nombre = params.empresaNombre.trim() || 'nuestro negocio';
+  const base = buildPlantillaPromptNegocio(nombre, params.giro);
+  const resumenHorarios = params.horariosEstructurados
+    ? generarTextoResumenHorarios(params.horariosEstructurados)
+    : '';
+
+  const categorias = Array.from(
+    new Set(params.catalogo.map((i) => i.categoria?.trim() || 'General'))
+  ).slice(0, 5);
+
+  const extras: string[] = [];
+  if (resumenHorarios) {
+    extras.push(`Nuestro horario de atención es ${resumenHorarios}.`);
+  }
+  if (params.tieneEnvio) {
+    extras.push(
+      params.detallesEnvio.trim()
+        ? `Contamos con envío a domicilio (${params.detallesEnvio.trim()}).`
+        : 'Contamos con servicio de envío a domicilio.'
+    );
+  } else {
+    extras.push('Entregas directamente en sucursal.');
+  }
+  if (params.ubicacion.trim() && !/^https?:\/\//i.test(params.ubicacion.trim())) {
+    extras.push(`Estamos ubicados en ${params.ubicacion.trim()}.`);
+  }
+  if (categorias.length > 0) {
+    extras.push(
+      `Manejamos categorías como ${categorias.join(', ')} (${params.catalogo.length} artículos en catálogo).`
+    );
+  } else if (params.catalogosVisuales.length > 0) {
+    extras.push(
+      `Tenemos catálogos descargables como ${params.catalogosVisuales
+        .map((c) => c.titulo)
+        .slice(0, 3)
+        .join(', ')}.`
+    );
+  }
+  if (params.reglasNegocio.trim()) {
+    extras.push(`Políticas clave: ${params.reglasNegocio.trim()}.`);
+  }
+  if (params.notaActual.trim() && params.notaActual.trim() !== base) {
+    extras.push(params.notaActual.trim());
+  }
+
+  return `${base} ${extras.join(' ')}`.replace(/\s+/g, ' ').trim();
 }
 
 export function buildAsistenteWhatsAppUrl(

@@ -24,6 +24,7 @@ export const DEFAULT_ENTRENAMIENTO_ASISTENTE: EntrenamientoAsistente = {
   tiene_envio: false,
   detalles_envio: '',
   reglas_negocio: '',
+  prompt_negocio: '',
 };
 
 export interface IdentidadVisualParsed {
@@ -189,8 +190,18 @@ export function parseCatalogosVisuales(raw: unknown): CatalogoVisualItem[] {
       rawTipo === 'pdf' || (rawTipo !== 'imagen' && /\.pdf(?:$|[?#])/i.test(url))
         ? 'pdf'
         : 'imagen';
+    const portadaUrl =
+      typeof rec.portada_url === 'string' && rec.portada_url.trim().length > 0
+        ? rec.portada_url.trim()
+        : undefined;
 
-    result.push({ id, titulo, url, tipo });
+    result.push({
+      id,
+      titulo,
+      url,
+      tipo,
+      ...(portadaUrl ? { portada_url: portadaUrl } : {}),
+    });
   }
 
   return result;
@@ -250,6 +261,8 @@ export function parseEntrenamientoAsistente(
       typeof rec.detalles_envio === 'string' ? rec.detalles_envio.trim() : '',
     reglas_negocio:
       typeof rec.reglas_negocio === 'string' ? rec.reglas_negocio.trim() : '',
+    prompt_negocio:
+      typeof rec.prompt_negocio === 'string' ? rec.prompt_negocio.trim() : '',
   };
 }
 
@@ -510,6 +523,67 @@ export async function uploadXireMediaCatalogoVisual(
   }
 
   return { publicUrl: data.publicUrl, tipo: resolved.tipo, error: null };
+}
+
+export async function uploadXireMediaCatalogoPortada(
+  fileOrBlob: Blob,
+  empresaId: string
+): Promise<{ publicUrl: string | null; error: string | null }> {
+  const maxBytes = 5 * 1024 * 1024;
+  if (fileOrBlob.size > maxBytes) {
+    return {
+      publicUrl: null,
+      error: 'La imagen de portada supera el límite de 5 MB.',
+    };
+  }
+
+  let ext = 'png';
+  let contentType = 'image/png';
+  if (fileOrBlob instanceof File) {
+    const resolvedExt = resolveImageExtension(fileOrBlob);
+    if (!resolvedExt) {
+      return {
+        publicUrl: null,
+        error: 'Formato de portada no compatible. Usa una imagen PNG, JPG o WEBP.',
+      };
+    }
+    ext = resolvedExt;
+    contentType =
+      fileOrBlob.type || `image/${ext === 'jpg' ? 'jpeg' : ext}`;
+  } else if (fileOrBlob.type && ALLOWED_IMAGE_MIME_TYPES.has(fileOrBlob.type.toLowerCase())) {
+    contentType = fileOrBlob.type.toLowerCase();
+    ext = EXT_BY_MIME[contentType] ?? 'png';
+  }
+
+  const storagePath = `${empresaId}/catalogos/portada_${Date.now()}.${ext}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(XIRE_MEDIA_BUCKET)
+    .upload(storagePath, fileOrBlob, {
+      cacheControl: '3600',
+      upsert: true,
+      contentType,
+    });
+
+  if (uploadError) {
+    return {
+      publicUrl: null,
+      error: `Error al subir portada a ${XIRE_MEDIA_BUCKET}: ${uploadError.message}`,
+    };
+  }
+
+  const { data } = supabase.storage
+    .from(XIRE_MEDIA_BUCKET)
+    .getPublicUrl(storagePath);
+
+  if (!data?.publicUrl) {
+    return {
+      publicUrl: null,
+      error: 'No se pudo obtener la URL pública de la portada.',
+    };
+  }
+
+  return { publicUrl: data.publicUrl, error: null };
 }
 
 export function extractXireMediaStoragePath(publicUrl: string): string | null {

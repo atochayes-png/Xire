@@ -1093,6 +1093,13 @@ export function PublicoPage() {
                           loading="lazy"
                           className="h-full w-full object-cover transition duration-300 hover:scale-105"
                         />
+                      ) : doc.portada_url ? (
+                        <img
+                          src={doc.portada_url}
+                          alt={`Portada de ${doc.titulo}`}
+                          loading="lazy"
+                          className="h-full w-full object-cover transition duration-300 hover:scale-105"
+                        />
                       ) : (
                         <div
                           className="flex h-full w-full flex-col items-center justify-center gap-2"
@@ -2264,6 +2271,7 @@ export function PublicoPage() {
       <AsistenteChatWidget
         empresaId={empresa.id}
         empresaNombre={empresa.nombre}
+        empresaGiro={empresa.giro}
         identidad={identidad}
         datosCobro={datosCobro}
         catalogo={catalogo}
