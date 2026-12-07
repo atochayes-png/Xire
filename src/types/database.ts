@@ -38,6 +38,8 @@ export type EstadoEstacionOrden =
   | 'entregado'
   | 'cancelado';
 
+export type TipoCatalogoItem = 'producto' | 'servicio' | 'paquete' | 'propiedad';
+
 export type UnidadMedidaInventario = 'piezas' | 'litros' | 'kg';
 
 export type MetodoPago = 'efectivo' | 'transferencia' | 'tarjeta';
@@ -246,6 +248,13 @@ export interface Database {
           stock_actual: number;
           stock_minimo?: number;
           unidad_medida?: string;
+          tipo?: TipoCatalogoItem;
+          unidad?: string;
+          duracion_min?: number;
+          anticipo_sugerido?: number;
+          descripcion_ia?: string;
+          sugerencia_upsell?: string;
+          disponible?: boolean;
           atributos_extra: Json | null;
           activo: boolean;
           created_at?: string;
@@ -262,9 +271,16 @@ export interface Database {
           costo_insumo?: number;
           controlar_stock?: boolean;
           controlar_inventario?: boolean;
-          stock_actual?: number;
+          stock_actual?: number | null;
           stock_minimo?: number;
           unidad_medida?: string;
+          tipo?: TipoCatalogoItem;
+          unidad?: string;
+          duracion_min?: number;
+          anticipo_sugerido?: number;
+          descripcion_ia?: string;
+          sugerencia_upsell?: string;
+          disponible?: boolean;
           atributos_extra?: Json | null;
           activo?: boolean;
           created_at?: string;
@@ -281,9 +297,16 @@ export interface Database {
           costo_insumo?: number;
           controlar_stock?: boolean;
           controlar_inventario?: boolean;
-          stock_actual?: number;
+          stock_actual?: number | null;
           stock_minimo?: number;
           unidad_medida?: string;
+          tipo?: TipoCatalogoItem;
+          unidad?: string;
+          duracion_min?: number;
+          anticipo_sugerido?: number;
+          descripcion_ia?: string;
+          sugerencia_upsell?: string;
+          disponible?: boolean;
           atributos_extra?: Json | null;
           activo?: boolean;
           created_at?: string;

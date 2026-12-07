@@ -3,6 +3,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type DragEvent,
   type FormEvent,
 } from 'react';
 import {
@@ -13,6 +14,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   Edit3,
   ExternalLink,
   FileImage,
@@ -30,6 +32,11 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { GIROS_CONFIG, parseGiroMaestro } from '@/config/girosConfig';
+import {
+  descargarPlantillaCatalogoCSV,
+  descargarPlantillaCatalogoXLSX,
+} from '@/utils/plantillaCatalogo';
 import {
   deleteXireMediaFileByUrl,
   mergeIdentidadVisual,
@@ -109,6 +116,12 @@ export function CatalogoSection({
   const canDelete = perfil.rol === 'dueno' || perfil.rol === 'admin';
   const esDueno = perfil.rol === 'dueno';
 
+  const giroMaestro = useMemo(
+    () => parseGiroMaestro(empresa?.giro_maestro, empresa?.giro),
+    [empresa?.giro, empresa?.giro_maestro]
+  );
+  const giroConfig = GIROS_CONFIG[giroMaestro];
+
   // Filtros y estado general
   const [searchTerm, setSearchTerm] = useState('');
   const [estadoFiltro, setEstadoFiltro] = useState<
@@ -148,6 +161,9 @@ export function CatalogoSection({
   // Modal Crear / Editar producto
   const [modalOpen, setModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [pendingImportFile, setPendingImportFile] = useState<File | null>(null);
+  const [draggingTopImport, setDraggingTopImport] = useState(false);
+  const topImportInputRef = useRef<HTMLInputElement | null>(null);
   const [editingItem, setEditingItem] = useState<CatalogoItem | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -359,20 +375,23 @@ export function CatalogoSection({
     const payload = {
       nombre: cleanNombre,
       descripcion: descripcion.trim() || null,
+      descripcion_ia: descripcion.trim() || '',
       categoria: cleanCategoria,
       imagen_url: imagenUrl.trim() || null,
       precio: precioFinal,
       costo_insumo: numCosto,
       controlar_stock: controlarStock,
       controlar_inventario: controlarStock,
-      stock_actual: controlarStock ? numStock : 0,
+      stock_actual: controlarStock ? numStock : null,
       stock_minimo: numStockMinimo,
       unidad_medida: cleanUnidad,
+      unidad: cleanUnidad,
       atributos_extra: buildAtributosExtraConVariantes(
         editingItem?.atributos_extra ?? null,
         variantesLimpias
       ),
       activo,
+      disponible: activo,
     };
 
     if (editingItem) {
@@ -413,7 +432,7 @@ export function CatalogoSection({
 
     const { error } = await supabase
       .from('catalogo_items')
-      .update({ activo: !item.activo })
+      .update({ activo: !item.activo, disponible: !item.activo })
       .eq('id', item.id)
       .eq('empresa_id', empresaId);
 
@@ -819,16 +838,48 @@ export function CatalogoSection({
           ? deleteConfirm.total
           : 0;
 
+  function handleTopImportFileSelect(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !canEdit) return;
+    setPendingImportFile(file);
+    setImportModalOpen(true);
+  }
+
+  function handleTopImportDragOver(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (canEdit) setDraggingTopImport(true);
+  }
+
+  function handleTopImportDragLeave(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDraggingTopImport(false);
+  }
+
+  function handleTopImportDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    setDraggingTopImport(false);
+    if (!canEdit) return;
+    const file = event.dataTransfer?.files?.[0];
+    if (file) {
+      setPendingImportFile(file);
+      setImportModalOpen(true);
+    }
+  }
+
   return (
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-xl font-bold tracking-tight text-slate-900">
-            Catálogo de Productos y Servicios
+            {giroConfig.etiquetasSidebar.catalogo.label}
           </h2>
           <p className="text-sm text-slate-500">
-            Administra tus catálogos visuales (PDF/imagen) y tu inventario estructurado para POS y tienda pública.
+            Administra tus catálogos visuales (PDF/imagen) y tu catálogo universal de 12 columnas para POS, tienda y asistente IA.
           </p>
         </div>
 
@@ -836,11 +887,14 @@ export function CatalogoSection({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setImportModalOpen(true)}
+              onClick={() => {
+                setPendingImportFile(null);
+                setImportModalOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50"
             >
               <FileSpreadsheet className="h-4 w-4 text-slate-600" />
-              Importar Excel / CSV
+              Vista Previa Importador
             </button>
             <button
               type="button"
@@ -853,6 +907,73 @@ export function CatalogoSection({
           </div>
         )}
       </div>
+
+      {/* Bloque superior claro: Plantilla Universal 12 Columnas e Importador Masivo */}
+      {canEdit && (
+        <section
+          onDragOver={handleTopImportDragOver}
+          onDragLeave={handleTopImportDragLeave}
+          onDrop={handleTopImportDrop}
+          className={`rounded-2xl border p-4 shadow-xs transition ${
+            draggingTopImport
+              ? 'border-sky-500 bg-sky-50'
+              : 'border-sky-200/80 bg-gradient-to-r from-sky-50/80 via-white to-slate-50'
+          }`}
+        >
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 px-2.5 py-0.5 text-[11px] font-bold text-sky-900">
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Plantilla Universal XIRE (12 columnas)
+                </span>
+                <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+                  Giro activo: {giroConfig.nombre}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">
+                Descarga la plantilla pre-llenada para tu giro o arrastra / sube tu Excel o CSV para actualizar precios, stock y notas IA sin duplicar artículos.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => descargarPlantillaCatalogoXLSX(giroMaestro)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:bg-slate-50"
+              >
+                <Download className="h-4 w-4 text-sky-600" />
+                Descargar Plantilla Excel (.xlsx)
+              </button>
+              <button
+                type="button"
+                onClick={() => descargarPlantillaCatalogoCSV(giroMaestro)}
+                title="Descargar versión CSV"
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                CSV
+              </button>
+
+              <input
+                ref={topImportInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                onChange={handleTopImportFileSelect}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => topImportInputRef.current?.click()}
+                className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold shadow-xs transition"
+              >
+                <Upload className="h-4 w-4" />
+                Subir Catálogo Excel o CSV
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Sub-sección: Catálogos, Menús y Listas de Precios (PDF / Imágenes) */}
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
@@ -1358,12 +1479,19 @@ export function CatalogoSection({
                             </div>
                           )}
                           <div className="min-w-0">
-                            <p className="font-semibold text-slate-900">
-                              {item.nombre}
-                            </p>
-                            {item.descripcion && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-slate-900">
+                                {item.nombre}
+                              </p>
+                              {item.tipo && item.tipo !== 'producto' && (
+                                <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-indigo-700">
+                                  {item.tipo}
+                                </span>
+                              )}
+                            </div>
+                            {(item.descripcion_ia || item.descripcion) && (
                               <p className="mt-0.5 line-clamp-1 text-xs text-slate-500">
-                                {item.descripcion}
+                                {item.descripcion_ia || item.descripcion}
                               </p>
                             )}
                           </div>
@@ -1405,7 +1533,9 @@ export function CatalogoSection({
                         </p>
                       </td>
                       <td className="px-5 py-3.5 text-xs">
-                        {isControlarInventarioItem(item) ? (
+                        {isControlarInventarioItem(item) &&
+                        item.stock_actual !== null &&
+                        item.stock_actual !== undefined ? (
                           (() => {
                             const stockMin = getStockMinimoItem(item);
                             const unidad = getUnidadMedidaItem(item);
@@ -2035,11 +2165,20 @@ export function CatalogoSection({
       {importModalOpen && (
         <ImportarCatalogoModal
           empresaId={empresaId}
+          giroMaestro={giroMaestro}
+          canDelete={canDelete}
           categoriasExistentes={categorias}
-          onClose={() => setImportModalOpen(false)}
-          onImported={async () => {
+          initialFile={pendingImportFile}
+          onClose={() => {
+            setImportModalOpen(false);
+            setPendingImportFile(null);
+          }}
+          onImported={async (resumenMsg) => {
             await onRefreshData();
             setImportModalOpen(false);
+            setPendingImportFile(null);
+            setErrorMsg(null);
+            setSuccessMsg(resumenMsg);
           }}
         />
       )}
