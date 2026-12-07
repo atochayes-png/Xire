@@ -1,3 +1,7 @@
+import type {
+  MediosPagoDigitales,
+  ModulosActivos,
+} from '@/config/girosConfig';
 import {
   buildLocationMapsHref,
   DEFAULT_ASISTENTE_NOMBRE,
@@ -18,6 +22,8 @@ import {
 import type {
   CatalogoItem,
   CatalogoVisualItem,
+  DocumentoProspecto,
+  GiroMaestro,
   HorarioDiaConfig,
   TonoAsistente,
 } from '@/types/database';
@@ -27,7 +33,10 @@ export type AsistenteChipId =
   | 'envios'
   | 'ubicacion'
   | 'pagos'
-  | 'catalogos';
+  | 'catalogos'
+  | 'agendar'
+  | 'requisitos'
+  | 'diagnostico';
 
 export interface AsistenteQuickChip {
   id: AsistenteChipId;
@@ -47,6 +56,112 @@ export const ASISTENTE_QUICK_CHIPS: AsistenteQuickChip[] = [
   },
 ];
 
+export function getQuickChipsForGiro(
+  giroMaestro: GiroMaestro,
+  modulos?: ModulosActivos
+): AsistenteQuickChip[] {
+  const baseEnvio: AsistenteQuickChip = {
+    id: 'envios',
+    label: '🚚 Envíos / entrega',
+    query: '¿Tienen envío a domicilio o cómo entregan?',
+  };
+  const baseHorarios: AsistenteQuickChip = {
+    id: 'horarios',
+    label: '🕒 Horarios',
+    query: '¿Cuáles son sus horarios de atención?',
+  };
+  const baseUbicacion: AsistenteQuickChip = {
+    id: 'ubicacion',
+    label: '📍 Ubicación',
+    query: '¿Dónde están ubicados?',
+  };
+  const basePagos: AsistenteQuickChip = {
+    id: 'pagos',
+    label: '💳 Medios de pago',
+    query: '¿Qué métodos de pago aceptan?',
+  };
+
+  switch (giroMaestro) {
+    case 'gastronomia':
+      return [
+        {
+          id: 'catalogos',
+          label: '🍽️ Ver menú',
+          query: '¿Qué tienen en el menú y qué me recomiendas?',
+        },
+        baseHorarios,
+        ...(modulos?.delivery_envios !== false ? [baseEnvio] : []),
+        basePagos,
+        baseUbicacion,
+      ];
+    case 'citas':
+      return [
+        {
+          id: 'agendar',
+          label: '📅 Agendar cita',
+          query: 'Quiero agendar una cita, ¿qué horarios tienen disponibles?',
+        },
+        {
+          id: 'catalogos',
+          label: '✨ Ver servicios',
+          query: '¿Qué servicios manejan y cuánto duran?',
+        },
+        baseHorarios,
+        basePagos,
+        baseUbicacion,
+      ];
+    case 'talleres':
+      return [
+        {
+          id: 'diagnostico',
+          label: '🔧 Cotizar falla / servicio',
+          query: 'Necesito cotizar una reparación o servicio',
+        },
+        {
+          id: 'catalogos',
+          label: '📋 Servicios y tarifas',
+          query: '¿Qué servicios y precios manejan?',
+        },
+        baseHorarios,
+        basePagos,
+        baseUbicacion,
+      ];
+    case 'captacion':
+      return [
+        {
+          id: 'catalogos',
+          label: '🏡 Ver opciones',
+          query: '¿Qué opciones disponibles tienen y qué precios manejan?',
+        },
+        {
+          id: 'agendar',
+          label: '📅 Agendar visita',
+          query: 'Me gustaría agendar una visita o llamada con un asesor',
+        },
+        {
+          id: 'requisitos',
+          label: '📋 Requisitos',
+          query: '¿Cuáles son los requisitos para calificar o apartar?',
+        },
+        basePagos,
+        baseUbicacion,
+      ];
+    case 'comercio':
+    default:
+      return [
+        {
+          id: 'catalogos',
+          label: '🛍️ Ver catálogo',
+          query: '¿Qué productos tienen disponibles y qué precios manejan?',
+        },
+        baseHorarios,
+        ...(modulos?.delivery_envios ? [baseEnvio] : []),
+        basePagos,
+        baseUbicacion,
+      ];
+  }
+}
+
 export interface AsistenteProductoMatch {
   id: string;
   nombre: string;
@@ -65,13 +180,27 @@ export interface XireActionItem {
 }
 
 export interface XireActionPayload {
-  tipo: 'ORDEN' | 'CITA';
+  tipo: 'ORDEN' | 'CITA' | 'PROSPECTO';
   cliente_nombre: string;
   cliente_telefono?: string;
   tipo_entrega: 'mostrador' | 'delivery' | 'cita';
   direccion?: string;
   hora_programada?: string;
+  duracion_min?: number;
   metodo_pago?: string;
+  detalle_recepcion?: string;
+  anticipo_sugerido?: number;
+  interes_especifico?: string;
+  estado_calificacion?: 'calificado' | 'sala_espera';
+  datos_calificados?: {
+    presupuesto?: string;
+    zona?: string;
+    forma_pago?: string;
+    requisitos_cumplidos?: boolean;
+    resumen?: string;
+  };
+  cita_fecha_hora?: string;
+  notas?: string;
   items: XireActionItem[];
   total: number;
 }
@@ -85,6 +214,8 @@ export interface AsistenteOrdenConfirmada {
   horaProgramada?: string;
   metodoPago: string;
   total: number;
+  anticipoSugerido?: number;
+  detalleRecepcion?: string;
   whatsappUrl: string;
 }
 
@@ -94,7 +225,18 @@ export interface AsistenteCitaConfirmada {
   servicioNombre: string;
   fecha: string;
   hora: string;
+  duracionMin?: number;
   metodoPago?: string;
+  whatsappUrl: string;
+}
+
+export interface AsistenteProspectoConfirmado {
+  nombre: string;
+  telefono: string;
+  interesEspecifico: string;
+  estadoCalificacion: 'calificado' | 'sala_espera';
+  citaAgendadaTexto?: string;
+  documentosCount: number;
   whatsappUrl: string;
 }
 
@@ -105,17 +247,23 @@ export interface AsistenteReply {
   catalogos?: CatalogoVisualItem[];
   productos?: AsistenteProductoMatch[];
   datosCobro?: DatosCobroParsed;
+  mediosPago?: MediosPagoDigitales;
   suggestWhatsApp?: boolean;
   whatsappContextHint?: string;
   action?: XireActionPayload | null;
   ordenConfirmada?: AsistenteOrdenConfirmada;
   citaConfirmada?: AsistenteCitaConfirmada;
+  prospectoConfirmado?: AsistenteProspectoConfirmado;
   actionError?: string;
 }
 
 export interface AsistenteContext {
   empresaNombre: string;
   giro?: string | null;
+  giroMaestro?: GiroMaestro;
+  modulosActivos?: ModulosActivos;
+  requisitosCalificacion?: string;
+  mediosPago?: MediosPagoDigitales;
   identidad: IdentidadVisualParsed;
   datosCobro: DatosCobroParsed;
   catalogo: CatalogoItem[];
@@ -483,8 +631,11 @@ function buscarProductosEnCatalogo(
   const scored: { item: CatalogoItem; score: number }[] = [];
 
   for (const item of catalogo) {
+    if (item.disponible === false) continue;
     const nombreNorm = normalizarTextoAsistente(item.nombre);
-    const descNorm = normalizarTextoAsistente(item.descripcion ?? '');
+    const descNorm = normalizarTextoAsistente(
+      item.descripcion_ia ?? item.descripcion ?? ''
+    );
     const catNorm = normalizarTextoAsistente(item.categoria ?? '');
     const { variantes } = getPrecioYVariantesItem(item);
     const variantesNorm = normalizarTextoAsistente(
@@ -541,11 +692,13 @@ function buscarProductosEnCatalogo(
   return scored.slice(0, 5).map(({ item }) => {
     const { precioBase, tieneVariantes, variantes } =
       getPrecioYVariantesItem(item);
-    const agotado = isControlarInventarioItem(item) && item.stock_actual <= 0;
+    const agotado =
+      isControlarInventarioItem(item) && Number(item.stock_actual ?? 0) <= 0;
     return {
       id: item.id,
       nombre: item.nombre,
-      descripcion: item.descripcion?.trim() ?? '',
+      descripcion:
+        item.descripcion_ia?.trim() || item.descripcion?.trim() || '',
       categoria: item.categoria?.trim() || 'General',
       precioTexto: tieneVariantes
         ? `Desde ${formatearMonedaMXN(precioBase)}`
@@ -563,9 +716,40 @@ function buscarProductosEnCatalogo(
 export function buildSaludoInicialAsistente(
   empresaNombre: string,
   nombreAsistente: string,
-  tono: TonoAsistente
+  tono: TonoAsistente,
+  giroMaestro?: GiroMaestro
 ): string {
   const nombre = nombreAsistente.trim() || DEFAULT_ASISTENTE_NOMBRE;
+
+  if (giroMaestro === 'captacion') {
+    if (tono === 'elegante') {
+      return `Bienvenido a ${empresaNombre}. Soy ${nombre}, su asesor digital. Con gusto le presento nuestras opciones, requisitos y disponibilidad para agendar una visita personalizada. ¿Qué busca hoy?`;
+    }
+    if (tono === 'directo') {
+      return `Hola, soy ${nombre} (${empresaNombre}). Pregúntame por opciones, requisitos o agenda una visita.`;
+    }
+    return `¡Hola! Soy ${nombre}, asesor digital de ${empresaNombre} 👋 Estoy aquí para mostrarte nuestras opciones, resolver requisitos y ayudarte a agendar tu visita. ¿Qué estás buscando hoy?`;
+  }
+
+  if (giroMaestro === 'talleres') {
+    if (tono === 'elegante') {
+      return `Bienvenido a ${empresaNombre}. Soy ${nombre}, su asistente de recepción. Con gusto le ayudo a cotizar su servicio, revisar tiempos y registrar su orden. ¿En qué podemos ayudarle hoy?`;
+    }
+    if (tono === 'directo') {
+      return `Hola, soy ${nombre} (${empresaNombre}). Cuéntame qué servicio o reparación necesitas y te cotizo al momento.`;
+    }
+    return `¡Hola! Soy ${nombre} de ${empresaNombre} 🔧 Cuéntame qué equipo o servicio necesitas revisar, y con gusto te doy presupuesto, anticipo y te registro tu orden.`;
+  }
+
+  if (giroMaestro === 'citas') {
+    if (tono === 'elegante') {
+      return `Bienvenido a ${empresaNombre}. Soy ${nombre}, su asistente de agenda. Con gusto le comparto nuestros servicios, tarifas y horarios disponibles para apartar su cita.`;
+    }
+    if (tono === 'directo') {
+      return `Hola, soy ${nombre} (${empresaNombre}). Elige un servicio o dime qué día y hora buscas para tu cita.`;
+    }
+    return `¡Hola! Soy ${nombre} de ${empresaNombre} 📅 Te ayudo a conocer nuestros servicios, precios y apartar tu cita en el horario que mejor te acomode. ¿Qué servicio buscas?`;
+  }
 
   switch (tono) {
     case 'elegante':
@@ -670,25 +854,33 @@ function buildUbicacionReply(ctx: AsistenteContext): AsistenteReply {
 function buildPagosReply(ctx: AsistenteContext): AsistenteReply {
   const { tono } = ctx.identidad.entrenamiento_asistente;
   const { banco, clabe, titular } = ctx.datosCobro;
-  const hasBank = Boolean(banco || clabe || titular);
+  const mp = ctx.mediosPago;
+  const hasBank = Boolean(banco || clabe || titular || mp?.detalle_cuenta);
+
+  const listaMetodos: string[] = [];
+  if (!mp || mp.efectivo) listaMetodos.push('Efectivo');
+  if (!mp || mp.transferencia_spei) listaMetodos.push('Transferencia bancaria (SPEI)');
+  if (mp?.tarjeta) listaMetodos.push('Tarjeta (débito/crédito)');
+  if (mp?.billetera_digital) listaMetodos.push('Billetera digital / CoDi');
+  const metodosStr = listaMetodos.join(', ') || 'Efectivo y Transferencia SPEI';
 
   const intro = tonoText(tono, {
-    elegante:
-      'Para su comodidad, en nuestra tienda en línea aceptamos pago en Efectivo y Transferencia bancaria (SPEI).',
-    amigable:
-      '¡Aceptamos pagos en Efectivo y por Transferencia SPEI al hacer tu pedido en línea!',
-    directo: 'Métodos de pago activos en tienda: Efectivo y Transferencia SPEI.',
+    elegante: `Para su comodidad, aceptamos: ${metodosStr}.`,
+    amigable: `¡Aceptamos ${metodosStr}!`,
+    directo: `Métodos de pago activos: ${metodosStr}.`,
   });
 
   if (hasBank) {
     return {
-      text: `${intro}\n\nSi eliges transferencia SPEI, estos son nuestros datos de cobro:`,
+      text: `${intro}\n\nEstos son nuestros datos de cuenta receptora:`,
       datosCobro: ctx.datosCobro,
+      mediosPago: mp,
     };
   }
 
   return {
-    text: `${intro}\n\nSi eliges transferencia, te compartiremos la cuenta al confirmar tu pedido o por WhatsApp.`,
+    text: `${intro}\n\nAl confirmar tu operación te indicamos los detalles para completar tu pago o anticipo.`,
+    mediosPago: mp,
   };
 }
 
@@ -792,6 +984,11 @@ export function generarRespuestaAsistente(
   if (chipId === 'ubicacion') return buildUbicacionReply(ctx);
   if (chipId === 'pagos') return buildPagosReply(ctx);
   if (chipId === 'catalogos') return buildCatalogosReply(ctx);
+  if (chipId === 'requisitos' && ctx.requisitosCalificacion?.trim()) {
+    return {
+      text: `Estos son los requisitos para calificar o apartar con nosotros:\n\n📋 ${ctx.requisitosCalificacion.trim()}\n\nSi deseas enviarnos tus datos o documentos, escríbeme tu nombre y teléfono o adjunta tu archivo aquí.`,
+    };
+  }
 
   const normalized = normalizarTextoAsistente(rawQuery);
   const tokens = tokenizar(rawQuery);
@@ -1159,10 +1356,14 @@ export function detectarAdjuntosAsistente(
   }
   if (chipId === 'pagos') {
     const { banco, clabe, titular } = ctx.datosCobro;
-    return banco || clabe || titular ? { datosCobro: ctx.datosCobro } : {};
+    return {
+      ...(banco || clabe || titular ? { datosCobro: ctx.datosCobro } : {}),
+      ...(ctx.mediosPago ? { mediosPago: ctx.mediosPago } : {}),
+    };
   }
   if (chipId === 'catalogos') {
-    return ctx.identidad.catalogos_visuales.length > 0
+    return ctx.catalogo.length === 0 &&
+      ctx.identidad.catalogos_visuales.length > 0
       ? { catalogos: ctx.identidad.catalogos_visuales }
       : {};
   }
@@ -1236,15 +1437,23 @@ export function detectarAdjuntosAsistente(
       'cuenta',
       'metodo',
       'metodos',
+      'tarjeta',
+      'efectivo',
+      'billetera',
     ])
   ) {
     const { banco, clabe, titular } = ctx.datosCobro;
     if (banco || clabe || titular) {
       adjuntos.datosCobro = ctx.datosCobro;
     }
+    if (ctx.mediosPago) {
+      adjuntos.mediosPago = ctx.mediosPago;
+    }
   }
 
   if (
+    (ctx.catalogo.length === 0 ||
+      contieneFraseOToken(normalized, tokens, ['pdf', 'descargar', 'folleto'])) &&
     contieneFraseOToken(normalized, tokens, [
       'catalogo',
       'catalogos',
@@ -1266,24 +1475,38 @@ export function detectarAdjuntosAsistente(
 }
 
 export function buildChatXireContextPayload(params: {
+  empresaId?: string;
+  slug?: string;
   empresaNombre: string;
   giro?: string | null;
+  giroMaestro?: GiroMaestro;
+  modulosActivos?: ModulosActivos;
+  requisitosCalificacion?: string;
+  mediosPago?: MediosPagoDigitales;
   identidad: IdentidadVisualParsed;
   datosCobro: DatosCobroParsed;
   catalogo: CatalogoItem[];
   horariosEstructuradosOverride?: HorarioDiaConfig[];
   agendaActiva?: boolean;
-  citasOcupadas?: { fecha: string; hora: string }[];
+  citasOcupadas?: { fecha: string; hora: string; duracion_min?: number }[];
+  adjuntosEnChat?: DocumentoProspecto[];
 }) {
   const {
+    empresaId,
+    slug,
     empresaNombre,
     giro,
+    giroMaestro,
+    modulosActivos,
+    requisitosCalificacion,
+    mediosPago,
     identidad,
     datosCobro,
     catalogo,
     horariosEstructuradosOverride,
     agendaActiva = false,
     citasOcupadas = [],
+    adjuntosEnChat = [],
   } = params;
   const entrenamiento = identidad.entrenamiento_asistente;
   const horariosInput =
@@ -1295,34 +1518,64 @@ export function buildChatXireContextPayload(params: {
     now.getMinutes()
   ).padStart(2, '0')}`;
 
-  const catalogoCompacto = catalogo.slice(0, 120).map((item) => {
-    const { precioBase, tieneVariantes, variantes } =
-      getPrecioYVariantesItem(item);
-    const controlaInv = isControlarInventarioItem(item);
-    return {
-      id: item.id,
-      nombre: item.nombre,
-      categoria: item.categoria?.trim() || 'General',
-      precio: precioBase,
-      precioTexto: tieneVariantes
-        ? `Desde ${formatearMonedaMXN(precioBase)}`
-        : formatearMonedaMXN(Number(item.precio) || 0),
-      variantesTexto: tieneVariantes
-        ? variantes
-            .map((v) => `${v.etiqueta}: ${formatearMonedaMXN(v.precio)}`)
-            .join(' · ')
-        : undefined,
-      descripcion: item.descripcion?.trim() || undefined,
-      controlar_inventario: controlaInv,
-      stock_actual: Number(item.stock_actual ?? 0),
-      unidad_medida: getUnidadMedidaItem(item),
-      agotado: Boolean(controlaInv && Number(item.stock_actual ?? 0) <= 0),
-    };
-  });
+  const catalogoCompacto = catalogo
+    .filter((item) => item.disponible !== false)
+    .slice(0, 140)
+    .map((item) => {
+      const { precioBase, tieneVariantes, variantes } =
+        getPrecioYVariantesItem(item);
+      const controlaInv = isControlarInventarioItem(item);
+      const hasStock =
+        item.stock_actual !== null && item.stock_actual !== undefined;
+      const stockNum = hasStock ? Number(item.stock_actual) : null;
+      const unidad = getUnidadMedidaItem(item);
+      return {
+        id: item.id,
+        nombre: item.nombre,
+        categoria: item.categoria?.trim() || 'General',
+        tipo: item.tipo ?? 'producto',
+        precio: precioBase,
+        precioTexto: tieneVariantes
+          ? `Desde ${formatearMonedaMXN(precioBase)}`
+          : formatearMonedaMXN(Number(item.precio) || 0),
+        variantesTexto: tieneVariantes
+          ? variantes
+              .map((v) => `${v.etiqueta}: ${formatearMonedaMXN(v.precio)}`)
+              .join(' · ')
+          : undefined,
+        descripcion: item.descripcion?.trim() || undefined,
+        descripcion_ia:
+          item.descripcion_ia?.trim() || item.descripcion?.trim() || undefined,
+        sugerencia_upsell: item.sugerencia_upsell?.trim() || undefined,
+        unidad,
+        unidad_medida: unidad,
+        duracion_min:
+          typeof item.duracion_min === 'number' && item.duracion_min > 0
+            ? item.duracion_min
+            : undefined,
+        anticipo_sugerido:
+          typeof item.anticipo_sugerido === 'number' &&
+          item.anticipo_sugerido > 0
+            ? item.anticipo_sugerido
+            : undefined,
+        controlar_inventario: controlaInv,
+        stock_actual: stockNum,
+        disponible: item.disponible !== false,
+        agotado: Boolean(controlaInv && (stockNum ?? 0) <= 0),
+      };
+    });
 
   return {
+    ...(empresaId ? { empresaId } : {}),
+    ...(slug ? { slug } : {}),
     empresaNombre,
     giro: giro ?? null,
+    ...(giroMaestro ? { giro_maestro: giroMaestro } : {}),
+    ...(modulosActivos ? { modulos_activos: modulosActivos } : {}),
+    ...(requisitosCalificacion !== undefined
+      ? { requisitos_calificacion: requisitosCalificacion }
+      : {}),
+    ...(mediosPago ? { medios_pago_digitales: mediosPago } : {}),
     ubicacion: identidad.ubicacion,
     maps_url: identidad.maps_url,
     whatsapp: identidad.whatsapp,
@@ -1331,6 +1584,15 @@ export function buildChatXireContextPayload(params: {
     fechaActualIso,
     horaActual24,
     citasOcupadas,
+    ...(adjuntosEnChat.length > 0
+      ? {
+          adjuntosEnChat: adjuntosEnChat.map((a) => ({
+            nombre: a.nombre,
+            tipo: a.tipo,
+            url: a.url,
+          })),
+        }
+      : {}),
     asistente: {
       nombre_asistente: entrenamiento.nombre_asistente,
       tono: entrenamiento.tono,

@@ -10,6 +10,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  CreditCard,
   Download,
   ExternalLink,
   Eye,
@@ -23,14 +24,24 @@ import {
   Package,
   Plus,
   Search,
+  ShieldCheck,
   ShoppingBag,
   ShoppingCart,
+  Smartphone,
+  Sparkles,
   Store,
   Trash2,
+  Wrench,
   X,
   XCircle,
 } from 'lucide-react';
 import { useParams } from 'react-router-dom';
+import {
+  GIROS_CONFIG,
+  parseGiroMaestro,
+  parseMediosPagoDigitales,
+  parseModulosActivos,
+} from '@/config/girosConfig';
 import {
   buildLocationMapsHref,
   getBrandCssVars,
@@ -42,6 +53,7 @@ import {
 } from '@/lib/branding';
 import {
   getPrecioYVariantesItem,
+  getUnidadMedidaItem,
   isControlarInventarioItem,
 } from '@/lib/catalogo';
 import { AsistenteChatWidget } from '@/pages/publico/AsistenteChatWidget';
@@ -64,6 +76,7 @@ import type {
   CatalogoVisualTipo,
   Empresa,
   Json,
+  MetodoPago,
   OrdenItemDetalle,
   ProductoVariante,
 } from '@/types/database';
@@ -74,6 +87,10 @@ type PublicoEmpresa = Pick<
   | 'nombre'
   | 'slug'
   | 'giro'
+  | 'giro_maestro'
+  | 'modulos_activos'
+  | 'requisitos_calificacion'
+  | 'medios_pago_digitales'
   | 'identidad_visual'
   | 'datos_cobro'
   | 'bloques_activos'
@@ -90,7 +107,11 @@ interface ConfirmedCitaSummary {
   notas: string;
 }
 
-type MetodoPagoPublico = 'efectivo' | 'transferencia';
+type MetodoPagoPublico =
+  | 'efectivo'
+  | 'transferencia'
+  | 'tarjeta'
+  | 'billetera_digital';
 
 interface ConfirmedOrderSummary {
   folioTicket: string;
@@ -161,6 +182,19 @@ function buildCatalogoWhatsAppUrl(
   return `${base}?text=${encodeURIComponent(msg)}`;
 }
 
+function getMetodoPagoLabelPublico(metodo: MetodoPagoPublico): string {
+  switch (metodo) {
+    case 'transferencia':
+      return 'Transferencia SPEI';
+    case 'tarjeta':
+      return 'Tarjeta (débito/crédito)';
+    case 'billetera_digital':
+      return 'Billetera digital / CoDi';
+    default:
+      return 'Efectivo';
+  }
+}
+
 function buildWhatsAppTicketMessage(
   empresaNombre: string,
   order: ConfirmedOrderSummary
@@ -171,9 +205,7 @@ function buildWhatsAppTicketMessage(
     `🧾 *Folio:* ${order.folioTicket}`,
     `👤 *Cliente:* ${order.clienteNombre}`,
     `📱 *Celular:* ${formatearCelularMX(order.clienteCelular)}`,
-    `💳 *Método de pago:* ${
-      order.metodoPago === 'transferencia' ? 'Transferencia SPEI' : 'Efectivo'
-    }`,
+    `💳 *Método de pago:* ${getMetodoPagoLabelPublico(order.metodoPago)}`,
     '',
     '*Detalle del pedido:*',
     ...order.items.map(
@@ -224,6 +256,17 @@ export function PublicoPage() {
   // Horario en vivo y desglose
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [horariosDesgloseOpen, setHorariosDesgloseOpen] = useState(false);
+  const [chatOpenTrigger, setChatOpenTrigger] = useState<{
+    seq: number;
+    prefillQuery?: string;
+  } | null>(null);
+
+  function openChatWithQuery(prefillQuery?: string) {
+    setChatOpenTrigger((prev) => ({
+      seq: (prev?.seq ?? 0) + 1,
+      prefillQuery,
+    }));
+  }
 
   // Reserva de citas pública (cuando bloque Agenda / Citas está activo)
   const hoyIso = fechaLocalHoyInput();
@@ -263,7 +306,7 @@ export function PublicoPage() {
     const { data: empresaData, error: empresaError } = await supabase
       .from('empresas')
       .select(
-        'id, nombre, slug, giro, identidad_visual, datos_cobro, bloques_activos, activa'
+        'id, nombre, slug, giro, giro_maestro, modulos_activos, requisitos_calificacion, medios_pago_digitales, identidad_visual, datos_cobro, bloques_activos, activa'
       )
       .eq('slug', slug.toLowerCase())
       .maybeSingle();
@@ -342,11 +385,44 @@ export function PublicoPage() {
     () => parseIdentidadVisual(empresa?.identidad_visual),
     [empresa?.identidad_visual]
   );
+  const giroMaestro = useMemo(
+    () => parseGiroMaestro(empresa?.giro_maestro, empresa?.giro),
+    [empresa?.giro, empresa?.giro_maestro]
+  );
+  const modulosActivos = useMemo(
+    () =>
+      parseModulosActivos(
+        empresa?.modulos_activos,
+        giroMaestro,
+        empresa?.bloques_activos,
+        empresa?.identidad_visual
+      ),
+    [
+      empresa?.bloques_activos,
+      empresa?.identidad_visual,
+      empresa?.modulos_activos,
+      giroMaestro,
+    ]
+  );
+  const mediosPago = useMemo(
+    () => parseMediosPagoDigitales(empresa?.medios_pago_digitales),
+    [empresa?.medios_pago_digitales]
+  );
   const bloquesActivos = useMemo(
     () => parseBloquesActivos(empresa?.bloques_activos),
     [empresa?.bloques_activos]
   );
-  const agendaCitasActivo = Boolean(bloquesActivos.agenda_citas);
+  const esCaptacion = giroMaestro === 'captacion';
+  const agendaCitasActivo = Boolean(
+    modulosActivos.agenda_citas ||
+      bloquesActivos.agenda_citas ||
+      giroMaestro === 'citas' ||
+      giroMaestro === 'captacion'
+  );
+  const catalogoDisponible = useMemo(
+    () => catalogo.filter((item) => item.disponible !== false),
+    [catalogo]
+  );
   const horarioEnVivo = useMemo(
     () =>
       obtenerEstadoHorarioEnVivo(
@@ -386,19 +462,30 @@ export function PublicoPage() {
     };
   }, [agendaCitasActivo, citaModalOpen, empresa?.id, fechaCita]);
 
+  const selectedCitaDuracionMin = useMemo(() => {
+    const found = catalogoDisponible.find((i) => i.id === citaServicioId);
+    const dur = Number(found?.duracion_min);
+    return Number.isFinite(dur) && dur > 0 ? dur : 30;
+  }, [catalogoDisponible, citaServicioId]);
+
   const disponibilidadCita = useMemo(
     () =>
       obtenerDisponibilidadFecha(
         fechaCita,
         identidad.entrenamiento_asistente.horarios_estructurados,
         horasOcupadasCita,
-        { bloquearHorasPasadasHoy: true, now: new Date(nowTick) }
+        {
+          bloquearHorasPasadasHoy: true,
+          now: new Date(nowTick),
+          duracionMin: selectedCitaDuracionMin,
+        }
       ),
     [
       fechaCita,
       horasOcupadasCita,
       identidad.entrenamiento_asistente.horarios_estructurados,
       nowTick,
+      selectedCitaDuracionMin,
     ]
   );
 
@@ -431,15 +518,15 @@ export function PublicoPage() {
 
   const categorias = useMemo(() => {
     const set = new Set<string>();
-    for (const item of catalogo) {
+    for (const item of catalogoDisponible) {
       set.add(item.categoria?.trim() || 'General');
     }
     return ['Todas', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
-  }, [catalogo]);
+  }, [catalogoDisponible]);
 
   const catalogoFiltrado = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return catalogo.filter((item) => {
+    return catalogoDisponible.filter((item) => {
       const cat = item.categoria?.trim() || 'General';
       if (categoriaFiltro !== 'Todas' && cat !== categoriaFiltro) {
         return false;
@@ -447,11 +534,12 @@ export function PublicoPage() {
       if (!q) return true;
       return (
         item.nombre.toLowerCase().includes(q) ||
+        (item.descripcion_ia?.toLowerCase().includes(q) ?? false) ||
         (item.descripcion?.toLowerCase().includes(q) ?? false) ||
         cat.toLowerCase().includes(q)
       );
     });
-  }, [catalogo, categoriaFiltro, searchTerm]);
+  }, [catalogoDisponible, categoriaFiltro, searchTerm]);
 
   const carritoDetalle = useMemo(() => {
     const rows: {
@@ -559,9 +647,12 @@ export function PublicoPage() {
     }
   }
 
-  function openCitaModal() {
+  function openCitaModal(servicioIdPre?: string) {
     setCitaError(null);
     setConfirmedCita(null);
+    if (servicioIdPre) {
+      setCitaServicioId(servicioIdPre);
+    }
     setCitaModalOpen(true);
   }
 
@@ -605,9 +696,15 @@ export function PublicoPage() {
     }
 
     const selectedItem =
-      catalogo.find((i) => i.id === citaServicioId) ?? null;
+      catalogoDisponible.find((i) => i.id === citaServicioId) ?? null;
     const servicioNombreFinal =
       selectedItem?.nombre || citaServicioCustom.trim() || 'Cita general';
+    const duracionFinal =
+      selectedItem &&
+      typeof selectedItem.duracion_min === 'number' &&
+      selectedItem.duracion_min > 0
+        ? selectedItem.duracion_min
+        : 30;
 
     const folio = generarFolioCita(Math.floor(Math.random() * 900));
     setSubmittingCita(true);
@@ -621,6 +718,7 @@ export function PublicoPage() {
       cliente_celular: cleanCel,
       servicio_id: selectedItem ? selectedItem.id : null,
       servicio_nombre: servicioNombreFinal,
+      duracion_min: duracionFinal,
       estado: 'pendiente',
       notas: citaNotas.trim() || null,
       origen: 'tienda_publica',
@@ -699,10 +797,18 @@ export function PublicoPage() {
     }));
 
     const folioTicket = generarFolioTicket(Math.floor(Math.random() * 900));
+    const dbMetodoPago: MetodoPago =
+      metodoPago === 'tarjeta'
+        ? 'tarjeta'
+        : metodoPago === 'transferencia' || metodoPago === 'billetera_digital'
+          ? 'transferencia'
+          : 'efectivo';
     const detallesPayload: Json = {
       origen: 'tienda_publica',
+      giro_maestro: giroMaestro,
       slug: empresa.slug,
-      metodo_pago: metodoPago,
+      metodo_pago: dbMetodoPago,
+      metodo_pago_detalle: metodoPago,
       subtotal: totalCarrito,
       total: totalCarrito,
       items: itemsPayload as unknown as Json,
@@ -721,7 +827,7 @@ export function PublicoPage() {
         p_tipo_entrega: 'mostrador',
         p_direccion_entrega: null,
         p_hora_programada: null,
-        p_metodo_pago: metodoPago,
+        p_metodo_pago: dbMetodoPago,
         p_estatus_pago: 'pendiente',
         p_items: itemsPayload as unknown as Json,
         p_subtotal: totalCarrito,
@@ -740,7 +846,8 @@ export function PublicoPage() {
         cliente_celular: cleanCel,
         estado: 'pendiente',
         estatus_pago: 'pendiente',
-        metodo_pago: metodoPago,
+        metodo_pago:
+          dbMetodoPago === 'tarjeta' ? 'transferencia' : dbMetodoPago,
         subtotal: totalCarrito,
         total: totalCarrito,
         items: itemsPayload as unknown as Json,
@@ -899,17 +1006,15 @@ export function PublicoPage() {
               </div>
 
               <div className="min-w-0">
-                {empresa.giro && (
-                  <span
-                    className="inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide"
-                    style={{
-                      backgroundColor: identidad.color_acento,
-                      color: accentFg,
-                    }}
-                  >
-                    {empresa.giro}
-                  </span>
-                )}
+                <span
+                  className="inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide"
+                  style={{
+                    backgroundColor: identidad.color_acento,
+                    color: accentFg,
+                  }}
+                >
+                  {empresa.giro || GIROS_CONFIG[giroMaestro].badge}
+                </span>
                 <h1 className="mt-1 text-xl font-extrabold tracking-tight sm:text-2xl">
                   {empresa.nombre}
                 </h1>
@@ -925,14 +1030,46 @@ export function PublicoPage() {
               {agendaCitasActivo && (
                 <button
                   type="button"
-                  onClick={openCitaModal}
+                  onClick={() => openCitaModal()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-slate-900 shadow-xs transition hover:bg-slate-100"
                 >
                   <CalendarDays
                     className="h-3.5 w-3.5"
                     style={{ color: identidad.color_acento }}
                   />
-                  Agendar cita
+                  {esCaptacion ? 'Agendar visita' : 'Agendar cita'}
+                </button>
+              )}
+
+              {giroMaestro === 'talleres' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openChatWithQuery('Hola, quiero cotizar una falla o servicio')
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-slate-900 shadow-xs transition hover:bg-slate-100"
+                >
+                  <Wrench
+                    className="h-3.5 w-3.5"
+                    style={{ color: identidad.color_acento }}
+                  />
+                  Cotizar diagnóstico
+                </button>
+              )}
+
+              {esCaptacion && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openChatWithQuery('Hola, me interesa calificar y conocer opciones')
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-slate-900 shadow-xs transition hover:bg-slate-100"
+                >
+                  <Sparkles
+                    className="h-3.5 w-3.5"
+                    style={{ color: identidad.color_acento }}
+                  />
+                  Asesoría en línea
                 </button>
               )}
 
@@ -1048,7 +1185,9 @@ export function PublicoPage() {
               </div>
               <div>
                 <h2 className="text-sm font-bold text-slate-900 sm:text-base">
-                  Agenda tu cita en línea
+                  {esCaptacion
+                    ? 'Agenda tu visita o llamada personalizada'
+                    : 'Agenda tu cita en línea'}
                 </h2>
                 <p className="text-xs text-slate-500">
                   Consulta fechas y horarios disponibles en tiempo real según nuestro horario de atención.
@@ -1058,7 +1197,7 @@ export function PublicoPage() {
 
             <button
               type="button"
-              onClick={openCitaModal}
+              onClick={() => openCitaModal()}
               style={{
                 backgroundColor: identidad.color_primario,
                 color: primaryFg,
@@ -1066,10 +1205,123 @@ export function PublicoPage() {
               className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold shadow-xs transition hover:brightness-110"
             >
               <CalendarDays className="h-4 w-4" />
-              Reservar cita ahora
+              {esCaptacion ? 'Agendar visita ahora' : 'Reservar cita ahora'}
             </button>
           </section>
         )}
+
+        {/* Banner Requisitos de Calificación (Captación / Filtro de Leads) */}
+        {(esCaptacion || modulosActivos.filtro_leads_documentos) &&
+          empresa.requisitos_calificacion?.trim() && (
+            <section className="flex flex-col justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/70 p-4 shadow-xs sm:flex-row sm:items-center">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-sky-600 shadow-2xs">
+                  <ShieldCheck className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-sky-900">
+                    Requisitos para calificar o apartar
+                  </h2>
+                  <p className="mt-0.5 text-xs text-sky-950">
+                    {empresa.requisitos_calificacion}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  openChatWithQuery(
+                    'Hola, quiero iniciar mi precalificación y enviar mis datos'
+                  )
+                }
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white shadow-2xs transition hover:bg-sky-700"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Calificar en chat
+              </button>
+            </section>
+          )}
+
+        {/* Medios de Pago Aceptados (Economía Digital) */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                Medios de pago aceptados
+              </h2>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {mediosPago.efectivo && (
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+                    <Banknote className="h-3.5 w-3.5" />
+                    Efectivo
+                  </span>
+                )}
+                {mediosPago.transferencia_spei && (
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800">
+                    <Landmark className="h-3.5 w-3.5" />
+                    Transferencia SPEI
+                  </span>
+                )}
+                {mediosPago.tarjeta && (
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800">
+                    <CreditCard className="h-3.5 w-3.5" />
+                    Tarjeta (Débito / Crédito)
+                  </span>
+                )}
+                {mediosPago.billetera_digital && (
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-semibold text-violet-800">
+                    <Smartphone className="h-3.5 w-3.5" />
+                    Billetera Digital / CoDi
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {(mediosPago.detalle_cuenta || hasBankDetails) && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                {mediosPago.detalle_cuenta && (
+                  <p className="font-semibold text-slate-800">
+                    {mediosPago.detalle_cuenta}
+                  </p>
+                )}
+                {hasBankDetails && (
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                    {datosCobro.banco && (
+                      <span>
+                        Banco:{' '}
+                        <strong className="text-slate-900">
+                          {datosCobro.banco}
+                        </strong>
+                      </span>
+                    )}
+                    {datosCobro.titular && (
+                      <span>
+                        Titular:{' '}
+                        <strong className="text-slate-900">
+                          {datosCobro.titular}
+                        </strong>
+                      </span>
+                    )}
+                    {datosCobro.clabe && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyClabe()}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono font-bold text-slate-900 hover:bg-slate-100"
+                      >
+                        CLABE: {datosCobro.clabe}
+                        {copiedClabe ? (
+                          <Check className="h-3 w-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3 w-3 text-slate-500" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
 
         {/* Catálogos Visuales PDF / Imágenes */}
         {identidad.catalogos_visuales.length > 0 && (
@@ -1235,7 +1487,8 @@ export function PublicoPage() {
         )}
 
         {/* Buscador y filtro por categoría */}
-        {(catalogo.length > 0 || identidad.catalogos_visuales.length === 0) && (
+        {(catalogoDisponible.length > 0 ||
+          identidad.catalogos_visuales.length === 0) && (
           <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs sm:p-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative flex-1">
@@ -1244,19 +1497,32 @@ export function PublicoPage() {
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar productos o servicios..."
+                placeholder={
+                  giroMaestro === 'gastronomia'
+                    ? 'Buscar platillos, bebidas o combos...'
+                    : giroMaestro === 'citas'
+                      ? 'Buscar servicios o tratamientos...'
+                      : giroMaestro === 'talleres'
+                        ? 'Buscar reparaciones, servicios o refacciones...'
+                        : giroMaestro === 'captacion'
+                          ? 'Buscar propiedades, unidades o proyectos...'
+                          : 'Buscar productos o categorías...'
+                }
                 className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-slate-500"
               />
             </div>
 
-            <button
-              type="button"
-              onClick={openCheckoutDrawer}
-              className="btn-brand-primary hidden items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold sm:inline-flex"
-            >
-              <ShoppingCart className="h-4 w-4" />
-              Pedido ({totalUnidades}) · {formatearMonedaMXN(totalCarrito)}
-            </button>
+            {!esCaptacion && (
+              <button
+                type="button"
+                onClick={openCheckoutDrawer}
+                className="btn-brand-primary hidden items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold sm:inline-flex"
+              >
+                <ShoppingCart className="h-4 w-4" />
+                {giroMaestro === 'talleres' ? 'Solicitud' : 'Pedido'} ({totalUnidades}) ·{' '}
+                {formatearMonedaMXN(totalCarrito)}
+              </button>
+            )}
           </div>
 
           {categorias.length > 1 && (
@@ -1294,7 +1560,7 @@ export function PublicoPage() {
         )}
 
         {/* Grid de productos */}
-        {catalogo.length === 0 ? (
+        {catalogoDisponible.length === 0 ? (
           identidad.catalogos_visuales.length > 0 ? null : (
             <div className="rounded-2xl border border-slate-200 bg-white py-16 text-center shadow-xs">
               <Package className="mx-auto h-10 w-10 text-slate-300" />
@@ -1404,10 +1670,32 @@ export function PublicoPage() {
                       <h2 className="text-base font-bold text-slate-900">
                         {item.nombre}
                       </h2>
-                      {item.descripcion && (
+                      {(item.descripcion_ia?.trim() || item.descripcion) && (
                         <p className="mt-1 line-clamp-2 text-xs text-slate-500">
-                          {item.descripcion}
+                          {item.descripcion_ia?.trim() || item.descripcion}
                         </p>
+                      )}
+
+                      {(Boolean(item.duracion_min && item.duracion_min > 0 && (giroMaestro === 'citas' || giroMaestro === 'talleres')) ||
+                        Boolean(item.anticipo_sugerido && item.anticipo_sugerido > 0)) && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {item.duracion_min &&
+                            item.duracion_min > 0 &&
+                            (giroMaestro === 'citas' ||
+                              giroMaestro === 'talleres') && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                <Clock className="h-3 w-3 text-slate-500" />
+                                {item.duracion_min} min
+                              </span>
+                            )}
+                          {item.anticipo_sugerido &&
+                            item.anticipo_sugerido > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                {esCaptacion ? 'Apartado' : 'Anticipo'}:{' '}
+                                {formatearMonedaMXN(item.anticipo_sugerido)}
+                              </span>
+                            )}
+                        </div>
                       )}
 
                       {tieneVariantes && (
@@ -1485,15 +1773,50 @@ export function PublicoPage() {
                           style={{ color: identidad.color_primario }}
                         >
                           {formatearMonedaMXN(precioMostrado)}
+                          <span className="ml-1 text-[11px] font-semibold text-slate-400">
+                            / {getUnidadMedidaItem(item)}
+                          </span>
                         </p>
                         {isControlarInventarioItem(item) && !agotado && (
                           <p className="text-[11px] text-slate-500">
-                            {item.stock_actual} disponibles
+                            {item.stock_actual} {getUnidadMedidaItem(item)} disponibles
                           </p>
                         )}
                       </div>
 
-                      {agotado ? (
+                      {esCaptacion ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openChatWithQuery(
+                              `Hola, me interesa "${item.nombre}" (${formatearMonedaMXN(precioMostrado)}). ¿Me das más información y requisitos?`
+                            )
+                          }
+                          style={{
+                            backgroundColor: identidad.color_primario,
+                            color: primaryFg,
+                          }}
+                          className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          Me interesa
+                        </button>
+                      ) : giroMaestro === 'citas' &&
+                        item.tipo !== 'producto' &&
+                        agendaCitasActivo ? (
+                        <button
+                          type="button"
+                          onClick={() => openCitaModal(item.id)}
+                          style={{
+                            backgroundColor: identidad.color_primario,
+                            color: primaryFg,
+                          }}
+                          className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition"
+                        >
+                          <CalendarDays className="h-3.5 w-3.5" />
+                          Reservar
+                        </button>
+                      ) : agotado ? (
                         <button
                           type="button"
                           disabled
@@ -1539,7 +1862,11 @@ export function PublicoPage() {
                           className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          Agregar
+                          {giroMaestro === 'gastronomia'
+                            ? 'Pedir'
+                            : giroMaestro === 'talleres'
+                              ? 'Solicitar'
+                              : 'Agregar'}
                         </button>
                       )}
                     </div>
@@ -1557,7 +1884,7 @@ export function PublicoPage() {
       </footer>
 
       {/* Barra inferior sticky en móvil / cuando hay productos en carrito */}
-      {totalUnidades > 0 && (
+      {!esCaptacion && totalUnidades > 0 && (
         <div
           style={{ borderTop: `3px solid ${identidad.color_acento}` }}
           className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur-xs"
@@ -1863,13 +2190,60 @@ export function PublicoPage() {
                     <div className="mt-1.5 grid grid-cols-2 gap-2">
                       {(
                         [
-                          { id: 'efectivo', label: 'Efectivo', Icon: Banknote },
-                          {
-                            id: 'transferencia',
-                            label: 'Transferencia',
-                            Icon: Landmark,
-                          },
-                        ] as const
+                          ...(mediosPago.efectivo
+                            ? [
+                                {
+                                  id: 'efectivo' as const,
+                                  label: 'Efectivo',
+                                  Icon: Banknote,
+                                },
+                              ]
+                            : []),
+                          ...(mediosPago.transferencia_spei
+                            ? [
+                                {
+                                  id: 'transferencia' as const,
+                                  label: 'Transferencia SPEI',
+                                  Icon: Landmark,
+                                },
+                              ]
+                            : []),
+                          ...(mediosPago.tarjeta
+                            ? [
+                                {
+                                  id: 'tarjeta' as const,
+                                  label: 'Tarjeta',
+                                  Icon: CreditCard,
+                                },
+                              ]
+                            : []),
+                          ...(mediosPago.billetera_digital
+                            ? [
+                                {
+                                  id: 'billetera_digital' as const,
+                                  label: 'Billetera Digital',
+                                  Icon: Smartphone,
+                                },
+                              ]
+                            : []),
+                          ...(!mediosPago.efectivo &&
+                          !mediosPago.transferencia_spei &&
+                          !mediosPago.tarjeta &&
+                          !mediosPago.billetera_digital
+                            ? [
+                                {
+                                  id: 'efectivo' as const,
+                                  label: 'Efectivo',
+                                  Icon: Banknote,
+                                },
+                                {
+                                  id: 'transferencia' as const,
+                                  label: 'Transferencia',
+                                  Icon: Landmark,
+                                },
+                              ]
+                            : []),
+                        ]
                       ).map(({ id, label, Icon }) => {
                         const selected = metodoPago === id;
                         return (
@@ -1902,8 +2276,14 @@ export function PublicoPage() {
                       })}
                     </div>
 
-                    {metodoPago === 'transferencia' && (
+                    {(metodoPago === 'transferencia' ||
+                      metodoPago === 'billetera_digital') && (
                       <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                        {mediosPago.detalle_cuenta && (
+                          <p className="mb-2 font-semibold text-slate-800">
+                            {mediosPago.detalle_cuenta}
+                          </p>
+                        )}
                         {hasBankDetails ? (
                           <div className="space-y-1.5">
                             <p className="font-bold text-slate-900">
@@ -1950,11 +2330,11 @@ export function PublicoPage() {
                               </div>
                             )}
                           </div>
-                        ) : (
+                        ) : !mediosPago.detalle_cuenta ? (
                           <p className="text-slate-600">
-                            Solicita los datos de transferencia por WhatsApp al confirmar tu pedido.
+                            Solicita los datos de pago por WhatsApp al confirmar tu pedido.
                           </p>
-                        )}
+                        ) : null}
                       </div>
                     )}
                   </div>
@@ -2212,7 +2592,7 @@ export function PublicoPage() {
                     <label className="block text-xs font-semibold text-slate-700">
                       Servicio o motivo
                     </label>
-                    {catalogo.length > 0 && (
+                    {catalogoDisponible.length > 0 && (
                       <select
                         value={citaServicioId}
                         onChange={(e) => setCitaServicioId(e.target.value)}
@@ -2220,9 +2600,12 @@ export function PublicoPage() {
                         className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-500 disabled:bg-slate-100"
                       >
                         <option value="">Otro motivo / servicio</option>
-                        {catalogo.map((it) => (
+                        {catalogoDisponible.map((it) => (
                           <option key={it.id} value={it.id}>
                             {it.nombre}
+                            {it.duracion_min && it.duracion_min > 0
+                              ? ` (${it.duracion_min} min)`
+                              : ''}
                           </option>
                         ))}
                       </select>
@@ -2320,14 +2703,20 @@ export function PublicoPage() {
       {/* Widget de Chat Vivo "Asistente XIRE" */}
       <AsistenteChatWidget
         empresaId={empresa.id}
+        slug={empresa.slug}
         empresaNombre={empresa.nombre}
         empresaGiro={empresa.giro}
+        giroMaestro={giroMaestro}
+        modulosActivos={modulosActivos}
+        requisitosCalificacion={empresa.requisitos_calificacion ?? ''}
+        mediosPago={mediosPago}
         identidad={identidad}
         datosCobro={datosCobro}
-        catalogo={catalogo}
+        catalogo={catalogoDisponible}
         agendaActiva={agendaCitasActivo}
-        hasStickyCartBar={totalUnidades > 0}
+        hasStickyCartBar={!esCaptacion && totalUnidades > 0}
         hiddenByModal={cartOpen || citaModalOpen}
+        openTrigger={chatOpenTrigger}
         onCatalogRefresh={refreshCatalogoSilent}
       />
     </div>
