@@ -120,6 +120,29 @@ export type EstadoCita = 'pendiente' | 'confirmada' | 'completada' | 'cancelada'
 
 export type OrigenCita = 'panel' | 'tienda_publica' | 'chat_ia';
 
+export type EstadoCalificacionProspecto =
+  | 'calificado'
+  | 'sala_espera'
+  | 'archivado';
+
+export type OrigenProspecto = 'panel' | 'chat_ia' | 'tienda_publica';
+
+export interface DocumentoProspecto {
+  nombre: string;
+  url?: string;
+  tipo?: string;
+  verificado?: boolean;
+}
+
+export interface DatosCalificadosProspecto {
+  presupuesto?: string;
+  zona?: string;
+  forma_pago?: string;
+  requisitos_cumplidos?: boolean;
+  resumen?: string;
+  [key: string]: Json | undefined;
+}
+
 export interface IdentidadVisualEmpresa {
   logo_url?: string;
   color_primario?: string;
@@ -341,6 +364,9 @@ export interface Database {
           detalles_json: Json;
           subtotal: number;
           total: number;
+          anticipo_pagado?: number;
+          saldo_pendiente?: number;
+          detalle_recepcion?: string | null;
           notas: string | null;
           creado_por: string | null;
           created_at: string;
@@ -364,6 +390,9 @@ export interface Database {
           detalles_json?: Json;
           subtotal?: number;
           total?: number;
+          anticipo_pagado?: number;
+          saldo_pendiente?: number;
+          detalle_recepcion?: string | null;
           notas?: string | null;
           creado_por?: string | null;
           created_at?: string;
@@ -387,6 +416,9 @@ export interface Database {
           detalles_json?: Json;
           subtotal?: number;
           total?: number;
+          anticipo_pagado?: number;
+          saldo_pendiente?: number;
+          detalle_recepcion?: string | null;
           notas?: string | null;
           creado_por?: string | null;
           created_at?: string;
@@ -487,6 +519,9 @@ export interface Database {
           cliente_celular: string;
           servicio_id: string | null;
           servicio_nombre: string | null;
+          duracion_min?: number;
+          especialista_id?: string | null;
+          especialista_nombre?: string | null;
           estado: EstadoCita;
           notas: string | null;
           origen: OrigenCita;
@@ -504,6 +539,9 @@ export interface Database {
           cliente_celular: string;
           servicio_id?: string | null;
           servicio_nombre?: string | null;
+          duracion_min?: number;
+          especialista_id?: string | null;
+          especialista_nombre?: string | null;
           estado?: EstadoCita;
           notas?: string | null;
           origen?: OrigenCita;
@@ -521,6 +559,9 @@ export interface Database {
           cliente_celular?: string;
           servicio_id?: string | null;
           servicio_nombre?: string | null;
+          duracion_min?: number;
+          especialista_id?: string | null;
+          especialista_nombre?: string | null;
           estado?: EstadoCita;
           notas?: string | null;
           origen?: OrigenCita;
@@ -593,6 +634,72 @@ export interface Database {
             columns: ['item_id'];
             isOneToOne: false;
             referencedRelation: 'catalogo_items';
+            referencedColumns: ['id'];
+          },
+        ];
+      };
+      prospectos: {
+        Row: {
+          id: string;
+          empresa_id: string;
+          nombre: string;
+          telefono: string;
+          interes_especifico: string;
+          estado_calificacion: EstadoCalificacionProspecto;
+          documentos_adjuntos: Json;
+          datos_calificados: Json;
+          cita_agendada_at: string | null;
+          asesor_id: string | null;
+          origen: OrigenProspecto;
+          notas: string;
+          created_at: string;
+          updated_at?: string;
+        };
+        Insert: {
+          id?: string;
+          empresa_id: string;
+          nombre?: string;
+          telefono?: string;
+          interes_especifico?: string;
+          estado_calificacion?: EstadoCalificacionProspecto;
+          documentos_adjuntos?: Json;
+          datos_calificados?: Json;
+          cita_agendada_at?: string | null;
+          asesor_id?: string | null;
+          origen?: OrigenProspecto;
+          notas?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          empresa_id?: string;
+          nombre?: string;
+          telefono?: string;
+          interes_especifico?: string;
+          estado_calificacion?: EstadoCalificacionProspecto;
+          documentos_adjuntos?: Json;
+          datos_calificados?: Json;
+          cita_agendada_at?: string | null;
+          asesor_id?: string | null;
+          origen?: OrigenProspecto;
+          notas?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'prospectos_empresa_id_fkey';
+            columns: ['empresa_id'];
+            isOneToOne: false;
+            referencedRelation: 'empresas';
+            referencedColumns: ['id'];
+          },
+          {
+            foreignKeyName: 'prospectos_asesor_id_fkey';
+            columns: ['asesor_id'];
+            isOneToOne: false;
+            referencedRelation: 'perfiles_usuarios';
             referencedColumns: ['id'];
           },
         ];
@@ -707,3 +814,8 @@ export type CitaInsert = Database['public']['Tables']['citas']['Insert'];
 export type CitaUpdate = Database['public']['Tables']['citas']['Update'];
 export type AlertaInventario =
   Database['public']['Tables']['alertas_inventario']['Row'];
+export type Prospecto = Database['public']['Tables']['prospectos']['Row'];
+export type ProspectoInsert =
+  Database['public']['Tables']['prospectos']['Insert'];
+export type ProspectoUpdate =
+  Database['public']['Tables']['prospectos']['Update'];

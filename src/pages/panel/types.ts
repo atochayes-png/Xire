@@ -1,13 +1,10 @@
+import {
+  ROLES_POR_SECCION,
+  type PanelSectionKey,
+} from '@/config/girosConfig';
 import type { RolUsuario } from '@/types/database';
 
-export type PanelSectionId =
-  | 'inicio'
-  | 'ordenes'
-  | 'agenda'
-  | 'catalogo'
-  | 'finanzas'
-  | 'equipo'
-  | 'configuracion';
+export type PanelSectionId = PanelSectionKey;
 
 export interface PanelNavItem {
   id: PanelSectionId;
@@ -22,44 +19,50 @@ export const PANEL_NAV_ITEMS: PanelNavItem[] = [
     id: 'inicio',
     label: 'Inicio',
     shortLabel: 'Inicio',
-    allowedRoles: ['dueno', 'admin', 'operativo', 'contador'],
+    allowedRoles: ROLES_POR_SECCION.inicio,
+  },
+  {
+    id: 'prospectos',
+    label: 'Aduana de Prospectos',
+    shortLabel: 'Prospectos',
+    allowedRoles: ROLES_POR_SECCION.prospectos,
   },
   {
     id: 'ordenes',
     label: 'Órdenes y POS',
     shortLabel: 'Órdenes',
-    allowedRoles: ['dueno', 'admin', 'operativo', 'contador'],
+    allowedRoles: ROLES_POR_SECCION.ordenes,
   },
   {
     id: 'agenda',
     label: 'Agenda / Citas',
     shortLabel: 'Agenda',
-    allowedRoles: ['dueno', 'admin', 'operativo', 'contador'],
+    allowedRoles: ROLES_POR_SECCION.agenda,
     requiresAgenda: true,
   },
   {
     id: 'catalogo',
     label: 'Catálogo',
     shortLabel: 'Catálogo',
-    allowedRoles: ['dueno', 'admin', 'operativo'],
+    allowedRoles: ROLES_POR_SECCION.catalogo,
   },
   {
     id: 'finanzas',
     label: 'Finanzas',
     shortLabel: 'Finanzas',
-    allowedRoles: ['dueno', 'admin', 'contador'],
+    allowedRoles: ROLES_POR_SECCION.finanzas,
   },
   {
     id: 'equipo',
     label: 'Equipo',
     shortLabel: 'Equipo',
-    allowedRoles: ['dueno', 'admin'],
+    allowedRoles: ROLES_POR_SECCION.equipo,
   },
   {
     id: 'configuracion',
     label: 'Configuración',
     shortLabel: 'Config.',
-    allowedRoles: ['dueno', 'admin', 'contador'],
+    allowedRoles: ROLES_POR_SECCION.configuracion,
   },
 ];
 
@@ -75,6 +78,6 @@ export function canAccessSection(
   rol: RolUsuario,
   section: PanelSectionId
 ): boolean {
-  const found = PANEL_NAV_ITEMS.find((item) => item.id === section);
-  return found ? found.allowedRoles.includes(rol) : false;
+  const allowed = ROLES_POR_SECCION[section];
+  return allowed ? allowed.includes(rol) : false;
 }

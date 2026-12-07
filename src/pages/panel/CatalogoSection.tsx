@@ -125,7 +125,7 @@ export function CatalogoSection({
   // Filtros y estado general
   const [searchTerm, setSearchTerm] = useState('');
   const [estadoFiltro, setEstadoFiltro] = useState<
-    'todos' | 'activos' | 'inactivos'
+    'todos' | 'activos' | 'stock_bajo' | 'inactivos'
   >('todos');
   const [categoriaFiltro, setCategoriaFiltro] = useState('Todas');
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -180,6 +180,7 @@ export function CatalogoSection({
   const [stockActual, setStockActual] = useState('0');
   const [stockMinimo, setStockMinimo] = useState('3');
   const [unidadMedida, setUnidadMedida] = useState('piezas');
+  const [duracionMin, setDuracionMin] = useState('30');
   const [activo, setActivo] = useState(true);
   const [variantesForm, setVariantesForm] = useState<
     { uid: string; etiqueta: string; precio: string }[]
@@ -198,11 +199,34 @@ export function CatalogoSection({
     return ['Todas', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
   }, [catalogo]);
 
+  const itemsStockBajo = useMemo(
+    () =>
+      catalogo.filter((item) => {
+        if (!item.activo) return false;
+        const controla = isControlarInventarioItem(item);
+        const hasStock =
+          item.stock_actual !== null && item.stock_actual !== undefined;
+        if (!controla && !(giroMaestro === 'comercio' && hasStock)) return false;
+        return Number(item.stock_actual ?? 0) <= getStockMinimoItem(item);
+      }),
+    [catalogo, giroMaestro]
+  );
+
   const itemsFiltrados = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return catalogo.filter((item) => {
       if (estadoFiltro === 'activos' && !item.activo) return false;
       if (estadoFiltro === 'inactivos' && item.activo) return false;
+      if (estadoFiltro === 'stock_bajo') {
+        const controla = isControlarInventarioItem(item);
+        const hasStock =
+          item.stock_actual !== null && item.stock_actual !== undefined;
+        const isBajo =
+          item.activo &&
+          (controla || (giroMaestro === 'comercio' && hasStock)) &&
+          Number(item.stock_actual ?? 0) <= getStockMinimoItem(item);
+        if (!isBajo) return false;
+      }
       if (
         categoriaFiltro !== 'Todas' &&
         (item.categoria?.trim() || 'General') !== categoriaFiltro
@@ -216,7 +240,7 @@ export function CatalogoSection({
         (item.categoria?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [catalogo, categoriaFiltro, estadoFiltro, searchTerm]);
+  }, [catalogo, categoriaFiltro, estadoFiltro, giroMaestro, searchTerm]);
 
   const validSelectedIds = useMemo(() => {
     const validSet = new Set(catalogo.map((item) => item.id));
@@ -248,6 +272,7 @@ export function CatalogoSection({
     setStockActual('0');
     setStockMinimo('3');
     setUnidadMedida('piezas');
+    setDuracionMin('30');
     setActivo(true);
     setVariantesForm([]);
     setModalOpen(true);
@@ -266,6 +291,7 @@ export function CatalogoSection({
     setStockActual(String(item.stock_actual ?? 0));
     setStockMinimo(String(getStockMinimoItem(item)));
     setUnidadMedida(getUnidadMedidaItem(item));
+    setDuracionMin(String(item.duracion_min ?? 30));
     setActivo(Boolean(item.activo));
     const existingVars = parseVariantesCatalogo(item.atributos_extra);
     setVariantesForm(
@@ -386,6 +412,7 @@ export function CatalogoSection({
       stock_minimo: numStockMinimo,
       unidad_medida: cleanUnidad,
       unidad: cleanUnidad,
+      duracion_min: Math.max(15, Math.round(Number(duracionMin) || 30)),
       atributos_extra: buildAtributosExtraConVariantes(
         editingItem?.atributos_extra ?? null,
         variantesLimpias
@@ -1303,6 +1330,45 @@ export function CatalogoSection({
         </div>
       )}
 
+      {itemsStockBajo.length > 0 && (
+        <div className="flex flex-col gap-2.5 rounded-2xl border border-amber-300 bg-amber-50/90 p-4 text-xs text-amber-950 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-bold">
+                Alerta de inventario bajo: {itemsStockBajo.length}{' '}
+                {itemsStockBajo.length === 1 ? 'artículo requiere' : 'artículos requieren'} resurtido
+              </p>
+              <p className="mt-0.5 text-amber-900">
+                {itemsStockBajo
+                  .slice(0, 4)
+                  .map(
+                    (it) =>
+                      `${it.nombre} (${Number(it.stock_actual ?? 0)} ${getUnidadMedidaItem(it)})`
+                  )
+                  .join(' · ')}
+                {itemsStockBajo.length > 4
+                  ? ` y ${itemsStockBajo.length - 4} más`
+                  : ''}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setEstadoFiltro((prev) =>
+                prev === 'stock_bajo' ? 'todos' : 'stock_bajo'
+              )
+            }
+            className="shrink-0 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-950 transition hover:bg-amber-100"
+          >
+            {estadoFiltro === 'stock_bajo'
+              ? 'Ver todo el catálogo'
+              : `Filtrar stock bajo (${itemsStockBajo.length})`}
+          </button>
+        </div>
+      )}
+
       {/* Filtros y acciones masivas de productos */}
       <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -1335,6 +1401,14 @@ export function CatalogoSection({
                 [
                   { id: 'todos', label: 'Todos' },
                   { id: 'activos', label: 'Activos' },
+                  ...(itemsStockBajo.length > 0
+                    ? [
+                        {
+                          id: 'stock_bajo' as const,
+                          label: `Stock bajo (${itemsStockBajo.length})`,
+                        },
+                      ]
+                    : []),
                   { id: 'inactivos', label: 'Inactivos' },
                 ] as const
               ).map((opt) => (
@@ -2114,6 +2188,28 @@ export function CatalogoSection({
                         <option value="kg">Kilogramos (kg)</option>
                       </select>
                     </div>
+                  </div>
+                )}
+
+                {(giroMaestro === 'citas' ||
+                  giroMaestro === 'talleres' ||
+                  giroMaestro === 'captacion') && (
+                  <div className="border-t border-slate-100 pt-3">
+                    <label className="block text-xs font-semibold text-slate-800">
+                      Duración estimada del servicio / cita (minutos)
+                    </label>
+                    <select
+                      value={duracionMin}
+                      onChange={(e) => setDuracionMin(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500"
+                    >
+                      <option value="15">15 minutos</option>
+                      <option value="30">30 minutos</option>
+                      <option value="45">45 minutos</option>
+                      <option value="60">60 minutos (1 hora)</option>
+                      <option value="90">90 minutos (1.5 horas)</option>
+                      <option value="120">120 minutos (2 horas)</option>
+                    </select>
                   </div>
                 )}
 

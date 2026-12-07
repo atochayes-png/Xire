@@ -26,6 +26,7 @@ export interface MediosPagoDigitales {
 
 export type PanelSectionKey =
   | 'inicio'
+  | 'prospectos'
   | 'ordenes'
   | 'agenda'
   | 'catalogo'
@@ -187,10 +188,11 @@ export const GIROS_CONFIG: Record<GiroMaestroId, GiroMaestroConfig> = {
     ],
     etiquetasSidebar: {
       inicio: { label: 'Inicio', shortLabel: 'Inicio' },
-      ordenes: { label: 'Comandas y POS', shortLabel: 'Comandas' },
+      prospectos: { label: 'Aduana de Prospectos', shortLabel: 'Prospectos' },
+      ordenes: { label: 'POS y Comandas', shortLabel: 'POS' },
       agenda: { label: 'Reservaciones', shortLabel: 'Reservas' },
-      catalogo: { label: 'Menú y Platillos', shortLabel: 'Menú' },
-      finanzas: { label: 'Finanzas', shortLabel: 'Finanzas' },
+      catalogo: { label: 'Menú / Platillos', shortLabel: 'Menú' },
+      finanzas: { label: 'Finanzas y Corte', shortLabel: 'Finanzas' },
       equipo: { label: 'Equipo', shortLabel: 'Equipo' },
       configuracion: { label: 'Configuración', shortLabel: 'Config.' },
     },
@@ -219,10 +221,11 @@ export const GIROS_CONFIG: Record<GiroMaestroId, GiroMaestroConfig> = {
     ],
     etiquetasSidebar: {
       inicio: { label: 'Inicio', shortLabel: 'Inicio' },
-      ordenes: { label: 'Punto de Venta', shortLabel: 'POS' },
+      prospectos: { label: 'Aduana de Prospectos', shortLabel: 'Prospectos' },
+      ordenes: { label: 'Punto de Venta (POS)', shortLabel: 'POS' },
       agenda: { label: 'Agenda / Citas', shortLabel: 'Agenda' },
       catalogo: { label: 'Catálogo e Inventario', shortLabel: 'Catálogo' },
-      finanzas: { label: 'Finanzas', shortLabel: 'Finanzas' },
+      finanzas: { label: 'Finanzas y Corte', shortLabel: 'Finanzas' },
       equipo: { label: 'Equipo', shortLabel: 'Equipo' },
       configuracion: { label: 'Configuración', shortLabel: 'Config.' },
     },
@@ -249,11 +252,12 @@ export const GIROS_CONFIG: Record<GiroMaestroId, GiroMaestroConfig> = {
     ],
     etiquetasSidebar: {
       inicio: { label: 'Inicio', shortLabel: 'Inicio' },
-      ordenes: { label: 'Cobros y Caja', shortLabel: 'Caja' },
+      prospectos: { label: 'Aduana de Prospectos', shortLabel: 'Prospectos' },
+      ordenes: { label: 'Caja Rápida', shortLabel: 'Caja' },
       agenda: { label: 'Agenda de Citas', shortLabel: 'Citas' },
       catalogo: { label: 'Servicios y Tarifas', shortLabel: 'Servicios' },
       finanzas: { label: 'Finanzas', shortLabel: 'Finanzas' },
-      equipo: { label: 'Especialistas y Equipo', shortLabel: 'Equipo' },
+      equipo: { label: 'Equipo', shortLabel: 'Equipo' },
       configuracion: { label: 'Configuración', shortLabel: 'Config.' },
     },
   },
@@ -280,11 +284,12 @@ export const GIROS_CONFIG: Record<GiroMaestroId, GiroMaestroConfig> = {
     ],
     etiquetasSidebar: {
       inicio: { label: 'Inicio', shortLabel: 'Inicio' },
+      prospectos: { label: 'Aduana de Prospectos', shortLabel: 'Prospectos' },
       ordenes: { label: 'Órdenes de Servicio', shortLabel: 'Órdenes' },
       agenda: { label: 'Citas de Recepción', shortLabel: 'Citas' },
-      catalogo: { label: 'Servicios y Refacciones', shortLabel: 'Catálogo' },
+      catalogo: { label: 'Servicios y Refacciones', shortLabel: 'Servicios' },
       finanzas: { label: 'Finanzas', shortLabel: 'Finanzas' },
-      equipo: { label: 'Técnicos y Equipo', shortLabel: 'Equipo' },
+      equipo: { label: 'Equipo', shortLabel: 'Equipo' },
       configuracion: { label: 'Configuración', shortLabel: 'Config.' },
     },
   },
@@ -308,11 +313,12 @@ export const GIROS_CONFIG: Record<GiroMaestroId, GiroMaestroConfig> = {
     ],
     etiquetasSidebar: {
       inicio: { label: 'Inicio', shortLabel: 'Inicio' },
-      ordenes: { label: 'Aduana de Prospectos', shortLabel: 'Prospectos' },
-      agenda: { label: 'Aduana de Prospectos', shortLabel: 'Prospectos' },
-      catalogo: { label: 'Portafolio / Catálogo', shortLabel: 'Portafolio' },
+      prospectos: { label: 'Aduana de Prospectos', shortLabel: 'Prospectos' },
+      ordenes: { label: 'POS Oculto', shortLabel: 'POS' },
+      agenda: { label: 'Agenda de Visitas / Llamadas', shortLabel: 'Visitas' },
+      catalogo: { label: 'Propiedades / Proyectos', shortLabel: 'Propiedades' },
       finanzas: { label: 'Finanzas', shortLabel: 'Finanzas' },
-      equipo: { label: 'Asesores y Equipo', shortLabel: 'Equipo' },
+      equipo: { label: 'Equipo / Asesores', shortLabel: 'Asesores' },
       configuracion: { label: 'Configuración', shortLabel: 'Config.' },
     },
   },
@@ -328,6 +334,7 @@ export const GIROS_MAESTROS_LIST: GiroMaestroConfig[] = [
 
 export const ROLES_POR_SECCION: Record<PanelSectionKey, RolUsuario[]> = {
   inicio: ['dueno', 'admin', 'operativo', 'contador'],
+  prospectos: ['dueno', 'admin', 'operativo', 'contador'],
   ordenes: ['dueno', 'admin', 'operativo', 'contador'],
   agenda: ['dueno', 'admin', 'operativo', 'contador'],
   catalogo: ['dueno', 'admin', 'operativo'],
@@ -338,6 +345,7 @@ export const ROLES_POR_SECCION: Record<PanelSectionKey, RolUsuario[]> = {
 
 export const ORDEN_SECCIONES_SIDEBAR: PanelSectionKey[] = [
   'inicio',
+  'prospectos',
   'ordenes',
   'agenda',
   'catalogo',
@@ -566,15 +574,27 @@ export function getSidebarConfigParaGiro(
   const config = GIROS_CONFIG[giro];
   const flags = getSidebarVisibilityFlags(giro, modulos);
 
-  return ORDEN_SECCIONES_SIDEBAR.map((id) => {
+  const ordenSecciones: PanelSectionKey[] =
+    giro === 'citas'
+      ? [
+          'inicio',
+          'agenda',
+          'ordenes',
+          'prospectos',
+          'catalogo',
+          'finanzas',
+          'equipo',
+          'configuracion',
+        ]
+      : ORDEN_SECCIONES_SIDEBAR;
+
+  return ordenSecciones.map((id) => {
     let etiqueta = config.etiquetasSidebar[id];
 
-    // Ajuste dinámico en Gastronomía si apaga cocina o mesas
+    // Ajuste dinámico en Gastronomía si apaga cocina y mesas
     if (giro === 'gastronomia' && id === 'ordenes') {
-      if (!flags.cocinaComandas && !flags.mesasMeseros) {
-        etiqueta = { label: 'Punto de Venta', shortLabel: 'POS' };
-      } else if (!flags.cocinaComandas && flags.mesasMeseros) {
-        etiqueta = { label: 'Mesas y POS', shortLabel: 'Mesas' };
+      if (!flags.cocinaComandas && !flags.mesasMeseros && !flags.deliveryEnvios) {
+        etiqueta = { label: 'Punto de Venta (POS)', shortLabel: 'POS' };
       }
     }
 
@@ -588,6 +608,10 @@ export function getSidebarConfigParaGiro(
       visible = flags.posMostrador;
     } else if (id === 'agenda') {
       visible = flags.agenda;
+    } else if (id === 'prospectos') {
+      visible = flags.aduanaProspectos;
+    } else if (id === 'finanzas') {
+      visible = giro !== 'captacion';
     }
 
     return {

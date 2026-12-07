@@ -381,11 +381,17 @@ export function obtenerEstadoHorarioEnVivo(
 export const MENSAJE_NEGOCIO_CERRADO_DIA =
   'Negocio cerrado este día según tu horario configurado';
 
+export interface CitaOcupadaBloque {
+  hora: string;
+  duracion_min?: number | null;
+}
+
 export interface SlotHorarioCita {
   hora: string;
   label: string;
   ocupado: boolean;
   pasado: boolean;
+  sinEspacioDuracion: boolean;
   disponible: boolean;
 }
 
@@ -417,11 +423,37 @@ export function parseFechaIsoLocal(fechaIso: string): Date | null {
   return dt;
 }
 
+export function formatDateToIsoLocal(dt: Date): string {
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getSemanaFechasIso(fechaIso: string): string[] {
+  const base = parseFechaIsoLocal(fechaIso) ?? new Date();
+  const day = base.getDay(); // 0=Dom..6=Sab
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  const monday = new Date(base);
+  monday.setDate(base.getDate() + diffToMonday);
+  const result: string[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    const d = new Date(monday);
+    d.setDate(monday.getDate() + i);
+    result.push(formatDateToIsoLocal(d));
+  }
+  return result;
+}
+
 export function obtenerDisponibilidadFecha(
   fechaIso: string,
   horariosInput: HorarioDiaConfig[] | null | undefined,
-  horasOcupadas: string[],
-  options?: { bloquearHorasPasadasHoy?: boolean; now?: Date }
+  horasOcupadas: string[] | CitaOcupadaBloque[],
+  options?: {
+    bloquearHorasPasadasHoy?: boolean;
+    now?: Date;
+    duracionMin?: number;
+  }
 ): DisponibilidadFechaResult {
   const dateObj = parseFechaIsoLocal(fechaIso);
   if (!dateObj) {
@@ -470,7 +502,24 @@ export function obtenerDisponibilidadFecha(
     };
   }
 
-  const occupiedSet = new Set(horasOcupadas.map((h) => h.trim()));
+  const occupiedMinutesSet = new Set<number>();
+  for (const entry of horasOcupadas) {
+    const horaStr = typeof entry === 'string' ? entry : entry.hora;
+    const durMin =
+      typeof entry === 'string'
+        ? 30
+        : Math.max(30, Number(entry.duracion_min ?? 30) || 30);
+    const startMins = hora24AMinutos(horaStr);
+    if (startMins === null) continue;
+    const blocks = Math.max(1, Math.ceil(durMin / 30));
+    for (let k = 0; k < blocks; k += 1) {
+      occupiedMinutesSet.add(startMins + k * 30);
+    }
+  }
+
+  const requestedDur = Math.max(30, Number(options?.duracionMin ?? 30) || 30);
+  const requestedBlocks = Math.max(1, Math.ceil(requestedDur / 30));
+
   const now = options?.now ?? new Date();
   const isToday =
     dateObj.getFullYear() === now.getFullYear() &&
@@ -482,14 +531,27 @@ export function obtenerDisponibilidadFecha(
   const slots: SlotHorarioCita[] = [];
   for (let mins = apMin; mins < ciMin; mins += 30) {
     const hora = minutosAHora24(mins);
-    const ocupado = occupiedSet.has(hora);
+    const ocupado = occupiedMinutesSet.has(mins);
     const pasado = blockPast && mins <= nowMinutes;
+
+    let sinEspacioDuracion = false;
+    if (!ocupado && requestedBlocks > 1) {
+      for (let k = 1; k < requestedBlocks; k += 1) {
+        const nextMin = mins + k * 30;
+        if (nextMin >= ciMin || occupiedMinutesSet.has(nextMin)) {
+          sinEspacioDuracion = true;
+          break;
+        }
+      }
+    }
+
     slots.push({
       hora,
       label: formatearHora12(hora),
       ocupado,
       pasado,
-      disponible: !ocupado && !pasado,
+      sinEspacioDuracion,
+      disponible: !ocupado && !pasado && !sinEspacioDuracion,
     });
   }
 

@@ -5,6 +5,7 @@ import {
   CalendarDays,
   Check,
   ExternalLink,
+  Flame,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -18,6 +19,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { AduanaProspectos } from '@/components/AduanaProspectos';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   getSidebarItemsParaEmpresa,
@@ -40,6 +42,7 @@ import type {
   MovimientoFinanciero,
   Orden,
   PerfilUsuario,
+  Prospecto,
 } from '@/types/database';
 import { AgendaSection } from './AgendaSection';
 import { CatalogoSection } from './CatalogoSection';
@@ -57,6 +60,7 @@ import {
 
 const SECTION_ICONS: Record<PanelSectionId, typeof LayoutDashboard> = {
   inicio: LayoutDashboard,
+  prospectos: Flame,
   ordenes: ShoppingBag,
   agenda: CalendarDays,
   catalogo: Package,
@@ -77,6 +81,8 @@ export function PanelPage() {
   const [ordenes, setOrdenes] = useState<Orden[]>([]);
   const [citas, setCitas] = useState<Cita[]>([]);
   const [citasTableMissing, setCitasTableMissing] = useState(false);
+  const [prospectos, setProspectos] = useState<Prospecto[]>([]);
+  const [prospectosTableMissing, setProspectosTableMissing] = useState(false);
   const [alertasInventario, setAlertasInventario] = useState<AlertaInventario[]>([]);
   const [dismissingAlertaId, setDismissingAlertaId] = useState<string | null>(null);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
@@ -139,8 +145,32 @@ export function PanelPage() {
     }
     if (empresa && activeSection === 'ordenes' && !sidebarFlags.posMostrador) {
       setActiveSection('inicio');
+      return;
     }
-  }, [activeSection, empresa, perfil, sidebarFlags.agenda, sidebarFlags.posMostrador]);
+    if (
+      empresa &&
+      activeSection === 'prospectos' &&
+      !sidebarFlags.aduanaProspectos
+    ) {
+      setActiveSection('inicio');
+      return;
+    }
+    if (
+      empresa &&
+      activeSection === 'finanzas' &&
+      giroMaestro === 'captacion'
+    ) {
+      setActiveSection('inicio');
+    }
+  }, [
+    activeSection,
+    empresa,
+    giroMaestro,
+    perfil,
+    sidebarFlags.aduanaProspectos,
+    sidebarFlags.agenda,
+    sidebarFlags.posMostrador,
+  ]);
 
   useEffect(() => {
     setLogoLoadError(false);
@@ -168,6 +198,7 @@ export function PanelPage() {
         equipoRes,
         citasRes,
         alertasRes,
+        prospectosRes,
       ] = await Promise.all([
         supabase
           .from('empresas')
@@ -205,6 +236,11 @@ export function PanelPage() {
           .select('*')
           .eq('empresa_id', empresaId)
           .eq('leida', false)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('prospectos')
+          .select('*')
+          .eq('empresa_id', empresaId)
           .order('created_at', { ascending: false }),
       ]);
 
@@ -257,6 +293,23 @@ export function PanelPage() {
 
       if (!alertasRes.error) {
         setAlertasInventario(alertasRes.data ?? []);
+      }
+
+      if (prospectosRes.error) {
+        const msg = prospectosRes.error.message.toLowerCase();
+        if (
+          msg.includes('does not exist') ||
+          msg.includes('schema cache') ||
+          msg.includes('prospectos')
+        ) {
+          setProspectosTableMissing(true);
+          setProspectos([]);
+        } else {
+          errors.push(`Prospectos: ${prospectosRes.error.message}`);
+        }
+      } else {
+        setProspectosTableMissing(false);
+        setProspectos(prospectosRes.data ?? []);
       }
 
       if (errors.length > 0) {
@@ -323,6 +376,16 @@ export function PanelPage() {
           event: '*',
           schema: 'public',
           table: 'citas',
+          filter: `empresa_id=eq.${empresaId}`,
+        },
+        triggerRefresh
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'prospectos',
           filter: `empresa_id=eq.${empresaId}`,
         },
         triggerRefresh
@@ -746,13 +809,30 @@ export function PanelPage() {
               perfil={perfil}
               ordenes={ordenes}
               movimientos={movimientos}
+              prospectos={prospectos}
+              citas={citas}
               onNavigate={handleNavigate}
             />
           )}
 
-          {activeSection === 'ordenes' && sidebarFlags.posMostrador && (
+          {empresa &&
+            activeSection === 'prospectos' &&
+            sidebarFlags.aduanaProspectos && (
+              <AduanaProspectos
+                empresaId={empresaId}
+                empresa={empresa}
+                perfil={perfil}
+                prospectos={prospectos}
+                equipo={equipo}
+                prospectosTableMissing={prospectosTableMissing}
+                onRefreshData={() => loadPanelData(true)}
+              />
+            )}
+
+          {empresa && activeSection === 'ordenes' && sidebarFlags.posMostrador && (
             <OrdenesSection
               empresaId={empresaId}
+              empresa={empresa}
               perfil={perfil}
               catalogo={catalogo}
               ordenes={ordenes}
@@ -767,6 +847,7 @@ export function PanelPage() {
               perfil={perfil}
               catalogo={catalogo}
               citas={citas}
+              equipo={equipo}
               citasTableMissing={citasTableMissing}
               onRefreshData={() => loadPanelData(true)}
             />
@@ -782,7 +863,7 @@ export function PanelPage() {
             />
           )}
 
-          {activeSection === 'finanzas' && (
+          {activeSection === 'finanzas' && giroMaestro !== 'captacion' && (
             <FinanzasSection
               empresaId={empresaId}
               perfil={perfil}

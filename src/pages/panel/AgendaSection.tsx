@@ -3,6 +3,8 @@ import {
   AlertCircle,
   CalendarDays,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Loader2,
   MessageCircle,
@@ -10,14 +12,25 @@ import {
   Plus,
   Search,
   User,
+  Users,
   XCircle,
 } from 'lucide-react';
+import {
+  GIROS_CONFIG,
+  parseGiroMaestro,
+  parseModulosActivos,
+} from '@/config/girosConfig';
 import { parseIdentidadVisual } from '@/lib/branding';
 import { fechaLocalHoyInput, formatearFechaCorta } from '@/lib/format';
 import {
+  DIAS_SEMANA_CORTOS,
+  formatDateToIsoLocal,
   formatearHora12,
   generarFolioCita,
+  getSemanaFechasIso,
   obtenerDisponibilidadFecha,
+  parseFechaIsoLocal,
+  type CitaOcupadaBloque,
 } from '@/lib/horarios';
 import { extraerDiezDigitosMX, formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
@@ -26,6 +39,7 @@ import type {
   Cita,
   Empresa,
   EstadoCita,
+  HorarioDiaSemana,
   PerfilUsuario,
 } from '@/types/database';
 
@@ -35,6 +49,7 @@ interface AgendaSectionProps {
   perfil: PerfilUsuario;
   catalogo: CatalogoItem[];
   citas: Cita[];
+  equipo?: PerfilUsuario[];
   citasTableMissing: boolean;
   onRefreshData: () => Promise<void>;
 }
@@ -67,6 +82,7 @@ export function AgendaSection({
   perfil,
   catalogo,
   citas,
+  equipo = [],
   citasTableMissing,
   onRefreshData,
 }: AgendaSectionProps) {
@@ -77,11 +93,41 @@ export function AgendaSection({
 
   const hoyIso = fechaLocalHoyInput();
 
+  const giroMaestro = useMemo(
+    () => parseGiroMaestro(empresa.giro_maestro, empresa.giro),
+    [empresa.giro, empresa.giro_maestro]
+  );
+
+  const modulosActivos = useMemo(
+    () =>
+      parseModulosActivos(
+        empresa.modulos_activos,
+        giroMaestro,
+        empresa.bloques_activos,
+        empresa.identidad_visual
+      ),
+    [
+      empresa.bloques_activos,
+      empresa.identidad_visual,
+      empresa.modulos_activos,
+      giroMaestro,
+    ]
+  );
+
+  const multiplesEspecialistas = modulosActivos.multiples_especialistas;
+
+  const especialistasActivos = useMemo(
+    () => equipo.filter((m) => m.activo),
+    [equipo]
+  );
+
   // Formulario nueva cita
   const [fechaCita, setFechaCita] = useState(hoyIso);
   const [horaCita, setHoraCita] = useState('');
   const [servicioId, setServicioId] = useState('');
   const [servicioNombreCustom, setServicioNombreCustom] = useState('');
+  const [duracionCustomMin, setDuracionCustomMin] = useState<number>(30);
+  const [especialistaFormId, setEspecialistaFormId] = useState('');
   const [clienteNombre, setClienteNombre] = useState('');
   const [clienteCelular, setClienteCelular] = useState('');
   const [notas, setNotas] = useState('');
@@ -89,10 +135,12 @@ export function AgendaSection({
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
 
-  // Filtros de listado
-  const [filtroFechaModo, setFiltroFechaModo] = useState<
-    'seleccionada' | 'hoy' | 'todas'
-  >('seleccionada');
+  // Vista calendario y filtros
+  const [vistaCalendario, setVistaCalendario] = useState<
+    'diaria' | 'semanal' | 'lista'
+  >('diaria');
+  const [filtroEspecialistaId, setFiltroEspecialistaId] =
+    useState<string>('todos');
   const [filtroEstado, setFiltroEstado] = useState<'todas' | EstadoCita>('todas');
   const [searchTerm, setSearchTerm] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -106,23 +154,57 @@ export function AgendaSection({
   const horariosEstructurados =
     identidad.entrenamiento_asistente.horarios_estructurados;
 
-  const horasOcupadasFecha = useMemo(
-    () =>
-      citas
-        .filter((c) => c.fecha === fechaCita && c.estado !== 'cancelada')
-        .map((c) => c.hora),
-    [citas, fechaCita]
+  const itemsActivos = useMemo(
+    () => catalogo.filter((i) => i.activo && i.disponible !== false),
+    [catalogo]
   );
+
+  const servicioSeleccionado = useMemo(
+    () => itemsActivos.find((i) => i.id === servicioId) ?? null,
+    [itemsActivos, servicioId]
+  );
+
+  const duracionSeleccionadaMin = useMemo(() => {
+    if (servicioSeleccionado) {
+      const raw = Number(servicioSeleccionado.duracion_min);
+      return Number.isFinite(raw) && raw > 0 ? raw : 30;
+    }
+    return duracionCustomMin;
+  }, [duracionCustomMin, servicioSeleccionado]);
+
+  // Citas que bloquean horario en la fecha seleccionada (por especialista si aplica)
+  const bloquesOcupadosFecha = useMemo<CitaOcupadaBloque[]>(() => {
+    return citas
+      .filter((c) => {
+        if (c.fecha !== fechaCita || c.estado === 'cancelada') return false;
+        if (multiplesEspecialistas && especialistaFormId) {
+          return c.especialista_id === especialistaFormId;
+        }
+        return true;
+      })
+      .map((c) => ({
+        hora: c.hora,
+        duracion_min: c.duracion_min ?? 30,
+      }));
+  }, [citas, especialistaFormId, fechaCita, multiplesEspecialistas]);
 
   const disponibilidad = useMemo(
     () =>
       obtenerDisponibilidadFecha(
         fechaCita,
         horariosEstructurados,
-        horasOcupadasFecha,
-        { bloquearHorasPasadasHoy: false }
+        bloquesOcupadosFecha,
+        {
+          bloquearHorasPasadasHoy: false,
+          duracionMin: duracionSeleccionadaMin,
+        }
       ),
-    [fechaCita, horariosEstructurados, horasOcupadasFecha]
+    [
+      bloquesOcupadosFecha,
+      duracionSeleccionadaMin,
+      fechaCita,
+      horariosEstructurados,
+    ]
   );
 
   useEffect(() => {
@@ -139,32 +221,24 @@ export function AgendaSection({
     }
   }, [disponibilidad, horaCita]);
 
-  const itemsActivos = useMemo(
-    () => catalogo.filter((i) => i.activo),
-    [catalogo]
-  );
-
   const citasHoyCount = useMemo(
-    () => citas.filter((c) => c.fecha === hoyIso).length,
+    () => citas.filter((c) => c.fecha === hoyIso && c.estado !== 'cancelada').length,
     [citas, hoyIso]
-  );
-
-  const citasActivasFechaCount = useMemo(
-    () =>
-      citas.filter((c) => c.fecha === fechaCita && c.estado !== 'cancelada')
-        .length,
-    [citas, fechaCita]
   );
 
   const citasFiltradas = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return citas
       .filter((cita) => {
-        if (filtroFechaModo === 'seleccionada' && cita.fecha !== fechaCita) {
-          return false;
-        }
-        if (filtroFechaModo === 'hoy' && cita.fecha !== hoyIso) {
-          return false;
+        if (
+          multiplesEspecialistas &&
+          filtroEspecialistaId !== 'todos'
+        ) {
+          if (filtroEspecialistaId === 'sin_asignar') {
+            if (cita.especialista_id) return false;
+          } else if (cita.especialista_id !== filtroEspecialistaId) {
+            return false;
+          }
         }
         if (filtroEstado !== 'todas' && cita.estado !== filtroEstado) {
           return false;
@@ -174,7 +248,8 @@ export function AgendaSection({
           cita.folio.toLowerCase().includes(q) ||
           cita.cliente_nombre.toLowerCase().includes(q) ||
           cita.cliente_celular.includes(q) ||
-          (cita.servicio_nombre?.toLowerCase().includes(q) ?? false)
+          (cita.servicio_nombre?.toLowerCase().includes(q) ?? false) ||
+          (cita.especialista_nombre?.toLowerCase().includes(q) ?? false)
         );
       })
       .sort((a, b) => {
@@ -182,7 +257,29 @@ export function AgendaSection({
         if (cmpFecha !== 0) return cmpFecha;
         return a.hora.localeCompare(b.hora);
       });
-  }, [citas, fechaCita, filtroEstado, filtroFechaModo, hoyIso, searchTerm]);
+  }, [
+    citas,
+    filtroEspecialistaId,
+    filtroEstado,
+    multiplesEspecialistas,
+    searchTerm,
+  ]);
+
+  const citasDelDiaSeleccionado = useMemo(
+    () => citasFiltradas.filter((c) => c.fecha === fechaCita),
+    [citasFiltradas, fechaCita]
+  );
+
+  const semanaFechas = useMemo(
+    () => getSemanaFechasIso(fechaCita),
+    [fechaCita]
+  );
+
+  function moverFechaDias(deltaDias: number) {
+    const dt = parseFechaIsoLocal(fechaCita) ?? new Date();
+    dt.setDate(dt.getDate() + deltaDias);
+    setFechaCita(formatDateToIsoLocal(dt));
+  }
 
   async function handleCrearCita(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -206,7 +303,9 @@ export function AgendaSection({
 
     const slotSelected = disponibilidad.slots.find((s) => s.hora === horaCita);
     if (!slotSelected || !slotSelected.disponible) {
-      setFormError('Selecciona un horario disponible para agendar la cita.');
+      setFormError(
+        `Selecciona un horario disponible con al menos ${duracionSeleccionadaMin} min libres.`
+      );
       return;
     }
 
@@ -222,28 +321,44 @@ export function AgendaSection({
       return;
     }
 
-    const selectedItem = itemsActivos.find((i) => i.id === servicioId) ?? null;
-    const servicioNombreFinal = selectedItem
-      ? selectedItem.nombre
+    const servicioNombreFinal = servicioSeleccionado
+      ? servicioSeleccionado.nombre
       : servicioNombreCustom.trim() || null;
+
+    const especialistaObj = multiplesEspecialistas
+      ? especialistasActivos.find((e) => e.id === especialistaFormId) ?? null
+      : null;
 
     const folio = generarFolioCita(citasHoyCount);
     setSubmitting(true);
 
-    const { error } = await supabase.from('citas').insert({
+    const basePayload = {
       empresa_id: empresaId,
       folio,
       fecha: fechaCita,
       hora: slotSelected.hora,
       cliente_nombre: cleanNombre,
       cliente_celular: cleanCel,
-      servicio_id: selectedItem ? selectedItem.id : null,
+      servicio_id: servicioSeleccionado ? servicioSeleccionado.id : null,
       servicio_nombre: servicioNombreFinal,
-      estado: 'confirmada',
+      estado: 'confirmada' as const,
       notas: notas.trim() || null,
-      origen: 'panel',
+      origen: 'panel' as const,
       creado_por: perfil.id,
+    };
+
+    let { error } = await supabase.from('citas').insert({
+      ...basePayload,
+      duracion_min: duracionSeleccionadaMin,
+      especialista_id: especialistaObj ? especialistaObj.id : null,
+      especialista_nombre: especialistaObj ? especialistaObj.nombre : null,
     });
+
+    // Respaldo por si aún no corren fase3_operacion_leads.sql
+    if (error && /column .* does not exist/i.test(error.message)) {
+      const retry = await supabase.from('citas').insert(basePayload);
+      error = retry.error;
+    }
 
     if (error) {
       if (error.code === '23505') {
@@ -265,7 +380,11 @@ export function AgendaSection({
     await onRefreshData();
     setSubmitting(false);
     setFormSuccess(
-      `Cita ${folio} agendada para el ${formatearFechaCorta(`${fechaCita}T12:00:00`)} a las ${formatearHora12(slotSelected.hora)}.`
+      `Cita ${folio} agendada (${duracionSeleccionadaMin} min) el ${formatearFechaCorta(
+        `${fechaCita}T12:00:00`
+      )} a las ${formatearHora12(slotSelected.hora)}${
+        especialistaObj ? ` con ${especialistaObj.nombre}` : ''
+      }.`
     );
   }
 
@@ -295,15 +414,19 @@ export function AgendaSection({
     setUpdatingId(null);
   }
 
+  const tituloAgenda = GIROS_CONFIG[giroMaestro].etiquetasSidebar.agenda.label;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="text-xl font-bold tracking-tight text-slate-900">
-            Agenda y Citas
+            {tituloAgenda}
           </h2>
           <p className="text-sm text-slate-500">
-            Horarios disponibles sincronizados automáticamente con tu configuración de atención.
+            {giroMaestro === 'captacion'
+              ? 'Calendario de visitas presenciales, recorridos y llamadas con prospectos.'
+              : 'Calendario diario y semanal bloqueando automáticamente la duración de cada servicio.'}
           </p>
         </div>
 
@@ -312,7 +435,7 @@ export function AgendaSection({
             Hoy: {citasHoyCount} {citasHoyCount === 1 ? 'cita' : 'citas'}
           </span>
           <span className="badge-brand-accent rounded-xl px-3 py-1.5 font-semibold">
-            Total registradas: {citas.length}
+            Total: {citas.length}
           </span>
         </div>
       </div>
@@ -323,8 +446,57 @@ export function AgendaSection({
           <div>
             <p className="font-bold">Falta inicializar la tabla de citas en Supabase</p>
             <p className="mt-0.5 text-amber-800">
-              Ejecuta el script <code className="font-mono font-semibold">supabase/agenda_citas_setup.sql</code> en tu SQL Editor de Supabase para comenzar a guardar y consultar citas.
+              Ejecuta <code className="font-mono font-semibold">supabase/motor_autonomo_xire.sql</code> y{' '}
+              <code className="font-mono font-semibold">supabase/fase3_operacion_leads.sql</code> en el SQL Editor.
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Filtro de Especialista cuando multiples_especialistas está activo */}
+      {multiplesEspecialistas && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+            <Users className="text-brand-accent h-4 w-4" />
+            <span>Filtrar calendario por especialista:</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setFiltroEspecialistaId('todos')}
+              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                filtroEspecialistaId === 'todos'
+                  ? 'btn-brand-primary'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Todos
+            </button>
+            {especialistasActivos.map((esp) => (
+              <button
+                key={esp.id}
+                type="button"
+                onClick={() => setFiltroEspecialistaId(esp.id)}
+                className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                  filtroEspecialistaId === esp.id
+                    ? 'btn-brand-accent'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {esp.nombre}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setFiltroEspecialistaId('sin_asignar')}
+              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                filtroEspecialistaId === 'sin_asignar'
+                  ? 'btn-brand-accent'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              Sin asignar
+            </button>
           </div>
         </div>
       )}
@@ -336,10 +508,12 @@ export function AgendaSection({
             <Plus className="text-brand-accent h-4 w-4" />
             <div>
               <h3 className="text-base font-bold text-slate-900">
-                Agendar nueva cita
+                {giroMaestro === 'captacion'
+                  ? 'Agendar visita o llamada'
+                  : 'Agendar nueva cita'}
               </h3>
               <p className="text-xs text-slate-500">
-                Bloquea días cerrados y horarios ya ocupados.
+                Bloquea automáticamente {duracionSeleccionadaMin} min continuos según el servicio.
               </p>
             </div>
           </div>
@@ -364,16 +538,81 @@ export function AgendaSection({
                 </div>
               )}
 
+              {/* Especialista asignado (si multiples_especialistas activo) */}
+              {multiplesEspecialistas && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Especialista / Asesor
+                  </label>
+                  <select
+                    value={especialistaFormId}
+                    onChange={(e) => setEspecialistaFormId(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500"
+                  >
+                    <option value="">Cualquiera / Sin asignar</option>
+                    {especialistasActivos.map((esp) => (
+                      <option key={esp.id} value={esp.id}>
+                        {esp.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700">
-                  Fecha de la cita *
+                  Servicio / Motivo
+                </label>
+                {itemsActivos.length > 0 && (
+                  <select
+                    value={servicioId}
+                    onChange={(e) => setServicioId(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500"
+                  >
+                    <option value="">Otro motivo / duración manual</option>
+                    {itemsActivos.map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {it.nombre} ({it.duracion_min ?? 30} min)
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {!servicioId && (
+                  <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      value={servicioNombreCustom}
+                      onChange={(e) => setServicioNombreCustom(e.target.value)}
+                      placeholder="Ej. Valoración, Corte, Visita..."
+                      className="rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 sm:col-span-2"
+                    />
+                    <select
+                      value={duracionCustomMin}
+                      onChange={(e) =>
+                        setDuracionCustomMin(Number(e.target.value) || 30)
+                      }
+                      aria-label="Duración en minutos"
+                      className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 outline-none focus:border-sky-500"
+                    >
+                      <option value={30}>30 min</option>
+                      <option value={60}>60 min</option>
+                      <option value={90}>90 min</option>
+                      <option value={120}>120 min</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Fecha *
                 </label>
                 <input
                   type="date"
                   required
                   value={fechaCita}
                   onChange={(e) => setFechaCita(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500"
                 />
               </div>
 
@@ -382,11 +621,9 @@ export function AgendaSection({
                 <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
                   <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                   <div>
-                    <p className="font-bold">
-                      {disponibilidad.mensajeCerrado}
-                    </p>
+                    <p className="font-bold">{disponibilidad.mensajeCerrado}</p>
                     <p className="mt-0.5 text-[11px] text-rose-700">
-                      El día {disponibilidad.diaNombre} está marcado como cerrado. Elige otra fecha o actualiza tus horarios en Configuración.
+                      El día {disponibilidad.diaNombre} está cerrado según tu horario configurado.
                     </p>
                   </div>
                 </div>
@@ -394,13 +631,15 @@ export function AgendaSection({
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <label className="block text-xs font-semibold text-slate-700">
-                      Horarios disponibles ({disponibilidad.diaNombre}) *
+                      Horarios ({disponibilidad.diaNombre} · {duracionSeleccionadaMin} min) *
                     </label>
-                    {disponibilidad.aperturaLabel && disponibilidad.cierreLabel && (
-                      <span className="text-[11px] font-medium text-slate-500">
-                        {disponibilidad.aperturaLabel} – {disponibilidad.cierreLabel}
-                      </span>
-                    )}
+                    {disponibilidad.aperturaLabel &&
+                      disponibilidad.cierreLabel && (
+                        <span className="text-[11px] font-medium text-slate-500">
+                          {disponibilidad.aperturaLabel} –{' '}
+                          {disponibilidad.cierreLabel}
+                        </span>
+                      )}
                   </div>
 
                   {disponibilidad.slots.length === 0 ? (
@@ -420,12 +659,18 @@ export function AgendaSection({
                             className={`rounded-xl border px-2 py-2 text-center text-[11px] font-semibold transition ${
                               slot.ocupado
                                 ? 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 line-through'
-                                : selected
-                                  ? 'btn-brand-primary border-transparent shadow-xs'
-                                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50'
+                                : slot.sinEspacioDuracion
+                                  ? 'cursor-not-allowed border-amber-200 bg-amber-50/50 text-amber-500'
+                                  : selected
+                                    ? 'btn-brand-primary border-transparent shadow-xs'
+                                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50'
                             }`}
                             title={
-                              slot.ocupado ? 'Horario ya ocupado' : slot.label
+                              slot.ocupado
+                                ? 'Horario ocupado'
+                                : slot.sinEspacioDuracion
+                                  ? `No caben ${duracionSeleccionadaMin} min continuos`
+                                  : slot.label
                             }
                           >
                             {slot.label}
@@ -436,37 +681,6 @@ export function AgendaSection({
                   )}
                 </div>
               )}
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Servicio / Motivo
-                </label>
-                {itemsActivos.length > 0 && (
-                  <select
-                    value={servicioId}
-                    onChange={(e) => setServicioId(e.target.value)}
-                    disabled={!disponibilidad.abierto}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 disabled:bg-slate-100"
-                  >
-                    <option value="">Otro motivo / servicio personalizado</option>
-                    {itemsActivos.map((it) => (
-                      <option key={it.id} value={it.id}>
-                        {it.nombre}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {!servicioId && (
-                  <input
-                    type="text"
-                    disabled={!disponibilidad.abierto}
-                    value={servicioNombreCustom}
-                    onChange={(e) => setServicioNombreCustom(e.target.value)}
-                    placeholder="Ej. Consulta general, corte, valoración..."
-                    className="mt-2 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 disabled:bg-slate-100"
-                  />
-                )}
-              </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
@@ -532,7 +746,7 @@ export function AgendaSection({
                 ) : (
                   <>
                     <CalendarDays className="h-4 w-4" />
-                    Confirmar cita
+                    Confirmar cita ({duracionSeleccionadaMin} min)
                   </>
                 )}
               </button>
@@ -540,36 +754,69 @@ export function AgendaSection({
           )}
         </section>
 
-        {/* Lista / Tablero de citas */}
+        {/* Calendario Diario / Semanal / Lista */}
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-7">
           <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h3 className="text-base font-bold text-slate-900">
-                Citas programadas
-              </h3>
-              <p className="text-xs text-slate-500">
-                {filtroFechaModo === 'seleccionada'
-                  ? `${citasActivasFechaCount} activas el ${formatearFechaCorta(`${fechaCita}T12:00:00`)}`
-                  : filtroFechaModo === 'hoy'
-                    ? 'Mostrando citas de hoy'
-                    : 'Mostrando todas las citas'}
-              </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  moverFechaDias(vistaCalendario === 'semanal' ? -7 : -1)
+                }
+                className="rounded-xl border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
+                aria-label="Anterior"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {vistaCalendario === 'semanal'
+                    ? `Semana del ${formatearFechaCorta(`${semanaFechas[0]}T12:00:00`)}`
+                    : formatearFechaCorta(`${fechaCita}T12:00:00`)}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {vistaCalendario === 'diaria'
+                    ? `${citasDelDiaSeleccionado.filter((c) => c.estado !== 'cancelada').length} citas activas este día`
+                    : vistaCalendario === 'semanal'
+                      ? 'Haz clic en un día para ver o agendar su detalle'
+                      : `${citasFiltradas.length} citas encontradas`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  moverFechaDias(vistaCalendario === 'semanal' ? 7 : 1)
+                }
+                className="rounded-xl border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
+                aria-label="Siguiente"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+              {fechaCita !== hoyIso && (
+                <button
+                  type="button"
+                  onClick={() => setFechaCita(hoyIso)}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Hoy
+                </button>
+              )}
             </div>
 
             <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs">
               {(
                 [
-                  { id: 'seleccionada', label: 'Fecha elegida' },
-                  { id: 'hoy', label: 'Hoy' },
-                  { id: 'todas', label: 'Todas' },
+                  { id: 'diaria', label: 'Diaria' },
+                  { id: 'semanal', label: 'Semanal' },
+                  { id: 'lista', label: 'Todas' },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setFiltroFechaModo(tab.id)}
+                  onClick={() => setVistaCalendario(tab.id)}
                   className={`rounded-lg px-3 py-1 font-semibold transition ${
-                    filtroFechaModo === tab.id
+                    vistaCalendario === tab.id
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
@@ -587,7 +834,7 @@ export function AgendaSection({
                 type="search"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar por cliente, folio, celular o servicio..."
+                placeholder="Buscar por cliente, folio, celular, servicio o especialista..."
                 className="w-full rounded-xl border border-slate-300 bg-white py-2 pr-3.5 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500"
               />
             </div>
@@ -614,146 +861,242 @@ export function AgendaSection({
             </div>
           )}
 
-          {citasFiltradas.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-200 py-14 text-center">
-              <CalendarDays className="mx-auto h-9 w-9 text-slate-300" />
-              <p className="mt-2.5 text-sm font-semibold text-slate-700">
-                No hay citas en esta vista
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Las reservas creadas desde tu panel o desde tu tienda pública aparecerán aquí.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {citasFiltradas.map((cita) => {
-                const badge = ESTADO_CITA_BADGE[cita.estado];
-                const isUpdating = updatingId === cita.id;
-                const waHref = `https://wa.me/52${cita.cliente_celular}?text=${encodeURIComponent(
-                  `¡Hola ${cita.cliente_nombre}! Te recordamos tu cita en *${empresa.nombre}* (${cita.folio}) el ${formatearFechaCorta(`${cita.fecha}T12:00:00`)} a las *${formatearHora12(cita.hora)}*.`
-                )}`;
+          {/* VISTA SEMANAL */}
+          {vistaCalendario === 'semanal' && (
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-7">
+              {semanaFechas.map((iso) => {
+                const dt = parseFechaIsoLocal(iso);
+                const dayIdx = (dt?.getDay() ?? 1) as HorarioDiaSemana;
+                const dayNum = iso.slice(-2);
+                const dayCitas = citasFiltradas.filter(
+                  (c) => c.fecha === iso && c.estado !== 'cancelada'
+                );
+                const isSelectedDay = iso === fechaCita;
+                const isToday = iso === hoyIso;
 
                 return (
-                  <article
-                    key={cita.id}
-                    className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 transition hover:bg-white"
+                  <div
+                    key={iso}
+                    className={`flex min-h-[160px] flex-col rounded-xl border p-2.5 transition ${
+                      isSelectedDay
+                        ? 'border-sky-500 bg-sky-50/40'
+                        : 'border-slate-200 bg-slate-50/50'
+                    }`}
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-xs font-bold text-slate-900">
-                            {cita.folio}
-                          </span>
-                          <span
-                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.className}`}
-                          >
-                            {badge.label}
-                          </span>
-                          <span className="rounded-md bg-slate-200/70 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                            {cita.origen === 'tienda_publica'
-                              ? 'Reserva Web'
-                              : 'Panel'}
-                          </span>
-                        </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFechaCita(iso);
+                        setVistaCalendario('diaria');
+                      }}
+                      className="mb-2 flex items-center justify-between border-b border-slate-200/70 pb-1.5 text-left"
+                    >
+                      <span className="text-[11px] font-bold uppercase text-slate-600">
+                        {DIAS_SEMANA_CORTOS[dayIdx]} {dayNum}
+                      </span>
+                      {isToday && (
+                        <span className="rounded bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                          HOY
+                        </span>
+                      )}
+                    </button>
 
-                        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
-                          <span className="inline-flex items-center gap-1 font-bold text-slate-900">
-                            <Clock className="text-brand-accent h-3.5 w-3.5" />
-                            {formatearFechaCorta(`${cita.fecha}T12:00:00`)} ·{' '}
-                            {formatearHora12(cita.hora)}
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <User className="h-3.5 w-3.5 text-slate-400" />
-                            {cita.cliente_nombre}
-                          </span>
-                          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-600">
-                            <Phone className="h-3 w-3 text-slate-400" />
-                            {formatearCelularMX(cita.cliente_celular)}
-                          </span>
-                        </div>
-
-                        {cita.servicio_nombre && (
-                          <p className="mt-1.5 text-xs font-medium text-slate-700">
-                            Servicio: <strong>{cita.servicio_nombre}</strong>
-                          </p>
-                        )}
-                        {cita.notas && (
-                          <p className="mt-1 text-xs text-slate-500">
-                            Nota: {cita.notas}
-                          </p>
-                        )}
-                      </div>
-
-                      <a
-                        href={waHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                        WhatsApp
-                      </a>
-                    </div>
-
-                    {canOperate && (
-                      <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-200/70 pt-3">
-                        {cita.estado === 'pendiente' && (
+                    {dayCitas.length === 0 ? (
+                      <p className="my-auto text-center text-[11px] text-slate-400">
+                        Libre
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {dayCitas.map((c) => (
                           <button
+                            key={c.id}
                             type="button"
-                            disabled={isUpdating}
-                            onClick={() =>
-                              void handleUpdateEstado(cita, 'confirmada')
-                            }
-                            className="rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                            onClick={() => {
+                              setFechaCita(iso);
+                              setVistaCalendario('diaria');
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-white p-1.5 text-left shadow-2xs hover:border-sky-300"
                           >
-                            Confirmar
+                            <p className="text-[10px] font-extrabold text-sky-700">
+                              {formatearHora12(c.hora)} · {c.duracion_min ?? 30}m
+                            </p>
+                            <p className="truncate text-[11px] font-bold text-slate-900">
+                              {c.cliente_nombre}
+                            </p>
+                            {c.servicio_nombre && (
+                              <p className="truncate text-[10px] text-slate-500">
+                                {c.servicio_nombre}
+                              </p>
+                            )}
                           </button>
-                        )}
-                        {(cita.estado === 'pendiente' ||
-                          cita.estado === 'confirmada') && (
-                          <button
-                            type="button"
-                            disabled={isUpdating}
-                            onClick={() =>
-                              void handleUpdateEstado(cita, 'completada')
-                            }
-                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                          >
-                            Completar
-                          </button>
-                        )}
-                        {cita.estado !== 'cancelada' &&
-                          cita.estado !== 'completada' && (
-                            <button
-                              type="button"
-                              disabled={isUpdating}
-                              onClick={() =>
-                                void handleUpdateEstado(cita, 'cancelada')
-                              }
-                              className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                            >
-                              Cancelar
-                            </button>
-                          )}
-                        {cita.estado === 'cancelada' && (
-                          <button
-                            type="button"
-                            disabled={isUpdating}
-                            onClick={() =>
-                              void handleUpdateEstado(cita, 'confirmada')
-                            }
-                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                          >
-                            Reabrir
-                          </button>
-                        )}
+                        ))}
                       </div>
                     )}
-                  </article>
+                  </div>
                 );
               })}
             </div>
           )}
+
+          {/* VISTA DIARIA O LISTA */}
+          {vistaCalendario !== 'semanal' &&
+            (() => {
+              const listaMostrar =
+                vistaCalendario === 'diaria'
+                  ? citasDelDiaSeleccionado
+                  : citasFiltradas;
+
+              if (listaMostrar.length === 0) {
+                return (
+                  <div className="rounded-2xl border border-dashed border-slate-200 py-14 text-center">
+                    <CalendarDays className="mx-auto h-9 w-9 text-slate-300" />
+                    <p className="mt-2.5 text-sm font-semibold text-slate-700">
+                      No hay citas en esta vista
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Las reservas creadas desde tu panel o tienda pública aparecerán aquí.
+                    </p>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="space-y-3">
+                  {listaMostrar.map((cita) => {
+                    const badge = ESTADO_CITA_BADGE[cita.estado];
+                    const isUpdating = updatingId === cita.id;
+                    const duracionMin = cita.duracion_min ?? 30;
+                    const waHref = `https://wa.me/52${cita.cliente_celular}?text=${encodeURIComponent(
+                      `¡Hola ${cita.cliente_nombre}! Te recordamos tu cita en *${empresa.nombre}* (${cita.folio}) el ${formatearFechaCorta(
+                        `${cita.fecha}T12:00:00`
+                      )} a las *${formatearHora12(cita.hora)}*.`
+                    )}`;
+
+                    return (
+                      <article
+                        key={cita.id}
+                        className="rounded-2xl border border-slate-200 bg-slate-50/50 p-4 transition hover:bg-white"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-bold text-slate-900">
+                                {cita.folio}
+                              </span>
+                              <span
+                                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                              <span className="rounded-md bg-slate-200/70 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                                {duracionMin} min
+                              </span>
+                              {cita.especialista_nombre && (
+                                <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                                  {cita.especialista_nombre}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
+                              <span className="inline-flex items-center gap-1 font-bold text-slate-900">
+                                <Clock className="text-brand-accent h-3.5 w-3.5" />
+                                {formatearFechaCorta(`${cita.fecha}T12:00:00`)} ·{' '}
+                                {formatearHora12(cita.hora)}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <User className="h-3.5 w-3.5 text-slate-400" />
+                                {cita.cliente_nombre}
+                              </span>
+                              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-600">
+                                <Phone className="h-3 w-3 text-slate-400" />
+                                {formatearCelularMX(cita.cliente_celular)}
+                              </span>
+                            </div>
+
+                            {cita.servicio_nombre && (
+                              <p className="mt-1.5 text-xs font-medium text-slate-700">
+                                Servicio: <strong>{cita.servicio_nombre}</strong>
+                              </p>
+                            )}
+                            {cita.notas && (
+                              <p className="mt-1 text-xs text-slate-500">
+                                Nota: {cita.notas}
+                              </p>
+                            )}
+                          </div>
+
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            WhatsApp
+                          </a>
+                        </div>
+
+                        {canOperate && (
+                          <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-200/70 pt-3">
+                            {cita.estado === 'pendiente' && (
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() =>
+                                  void handleUpdateEstado(cita, 'confirmada')
+                                }
+                                className="rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
+                              >
+                                Confirmar
+                              </button>
+                            )}
+                            {(cita.estado === 'pendiente' ||
+                              cita.estado === 'confirmada') && (
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() =>
+                                  void handleUpdateEstado(cita, 'completada')
+                                }
+                                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                Completar
+                              </button>
+                            )}
+                            {cita.estado !== 'cancelada' &&
+                              cita.estado !== 'completada' && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() =>
+                                    void handleUpdateEstado(cita, 'cancelada')
+                                  }
+                                  className="rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                                >
+                                  Cancelar
+                                </button>
+                              )}
+                            {cita.estado === 'cancelada' && (
+                              <button
+                                type="button"
+                                disabled={isUpdating}
+                                onClick={() =>
+                                  void handleUpdateEstado(cita, 'confirmada')
+                                }
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                              >
+                                Reabrir
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              );
+            })()}
         </section>
       </div>
     </div>
