@@ -103,7 +103,44 @@ interface ChatXireRequestBody {
   };
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'] as const;
+const PRIMARY_GEMINI_MODEL = 'gemini-3.8-flash';
+const GEMINI_MODELS_ENDPOINT =
+  'https://generativelanguage.googleapis.com/v1beta/models';
+const DISCOVERY_TRIGGER_STATUSES = new Set([400, 404, 429]);
+const GENERATE_TIMEOUT_MS = 8_500;
+const DISCOVER_TIMEOUT_MS = 4_500;
+const MAX_DISCOVERY_RETRIES = 3;
+
+let cachedActiveModel: string | null = null;
+
+interface GeminiModelMetadata {
+  name?: string;
+  supportedGenerationMethods?: string[];
+}
+
+interface GeminiModelsListResponse {
+  models?: GeminiModelMetadata[];
+}
+
+class GeminiUpstreamError extends Error {
+  readonly code: 'QUOTA' | 'NETWORK' | 'UPSTREAM';
+  readonly httpStatus?: number;
+
+  constructor(
+    message: string,
+    code: 'QUOTA' | 'NETWORK' | 'UPSTREAM',
+    httpStatus?: number
+  ) {
+    super(message);
+    this.name = 'GeminiUpstreamError';
+    this.code = code;
+    this.httpStatus = httpStatus;
+  }
+}
+
+function sanitizeErrorText(text: string): string {
+  return text.replace(/([?&]key=)[^&\s"']+/gi, '$1***');
+}
 
 async function readJsonBody(req: VercelRequest): Promise<ChatXireRequestBody> {
   if (req.body && typeof req.body === 'object') {
@@ -433,84 +470,267 @@ function parseXireAction(rawText: string): {
   };
 }
 
+function extractGeminiVersion(modelName: string): [number, number] {
+  const match = modelName.match(/gemini-(\d+)(?:\.(\d+))?/i);
+  if (!match) return [0, 0];
+  const major = Number.parseInt(match[1], 10) || 0;
+  const minor = match[2] ? Number.parseInt(match[2], 10) || 0 : 0;
+  return [major, minor];
+}
+
+function isStandardChatGeminiModel(modelName: string): boolean {
+  if (!modelName.toLowerCase().startsWith('gemini-')) return false;
+  return !/(?:^|-)(?:tts|image|audio|robotics|computer-use|deep-research|embedding|aqa|vision)(?:-|$)/i.test(
+    modelName
+  );
+}
+
+function compareGeminiModels(a: string, b: string): number {
+  const aLower = a.toLowerCase();
+  const bLower = b.toLowerCase();
+
+  const aFlash = aLower.includes('flash') ? 1 : 0;
+  const bFlash = bLower.includes('flash') ? 1 : 0;
+  if (aFlash !== bFlash) return bFlash - aFlash;
+
+  const aStd = isStandardChatGeminiModel(a) ? 1 : 0;
+  const bStd = isStandardChatGeminiModel(b) ? 1 : 0;
+  if (aStd !== bStd) return bStd - aStd;
+
+  const [aMajor, aMinor] = extractGeminiVersion(a);
+  const [bMajor, bMinor] = extractGeminiVersion(b);
+  if (aMajor !== bMajor) return bMajor - aMajor;
+  if (aMinor !== bMinor) return bMinor - aMinor;
+
+  const aStable = /-(?:preview|exp|experimental)/i.test(a) ? 0 : 1;
+  const bStable = /-(?:preview|exp|experimental)/i.test(b) ? 0 : 1;
+  if (aStable !== bStable) return bStable - aStable;
+
+  const aNotLite = /lite/i.test(a) ? 0 : 1;
+  const bNotLite = /lite/i.test(b) ? 0 : 1;
+  if (aNotLite !== bNotLite) return bNotLite - aNotLite;
+
+  if (a.length !== b.length) return a.length - b.length;
+  return b.localeCompare(a);
+}
+
+async function discoverActiveGeminiModels(
+  apiKey: string,
+  excludeModels: Set<string>
+): Promise<string[]> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), DISCOVER_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(`${GEMINI_MODELS_ENDPOINT}?key=${apiKey}`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => '');
+      console.error(
+        `[chat-xire] Error descubriendo modelos activos: status=${response.status} ${response.statusText} detail=${sanitizeErrorText(errBody).slice(0, 400)}`
+      );
+      return [];
+    }
+
+    const data = (await response.json()) as GeminiModelsListResponse;
+    const rawModels = Array.isArray(data.models) ? data.models : [];
+    const eligible = new Set<string>();
+
+    for (const entry of rawModels) {
+      if (!entry || typeof entry.name !== 'string') continue;
+      const methods = Array.isArray(entry.supportedGenerationMethods)
+        ? entry.supportedGenerationMethods
+        : [];
+      if (!methods.includes('generateContent')) continue;
+
+      const cleanName = entry.name.replace(/^models\//i, '').trim();
+      if (!cleanName || excludeModels.has(cleanName)) continue;
+      eligible.add(cleanName);
+    }
+
+    return Array.from(eligible).sort(compareGeminiModels);
+  } catch (err) {
+    clearTimeout(timeout);
+    const errMsg = sanitizeErrorText(
+      err instanceof Error ? err.message : 'Error de red listando modelos.'
+    );
+    console.error('[chat-xire] Error de red/timeout listando modelos Gemini:', errMsg);
+    return [];
+  }
+}
+
+type GenerateAttemptResult =
+  | { ok: true; text: string }
+  | {
+      ok: false;
+      status?: number;
+      code: 'QUOTA' | 'NETWORK' | 'UPSTREAM';
+      errorMessage: string;
+    };
+
+async function requestGeminiGenerate(
+  apiKey: string,
+  model: string,
+  systemInstruction: string,
+  contents: { role: 'user' | 'model'; parts: { text: string }[] }[],
+  maxOutputTokens: number
+): Promise<GenerateAttemptResult> {
+  const endpoint = `${GEMINI_MODELS_ENDPOINT}/${model}:generateContent?key=${apiKey}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), GENERATE_TIMEOUT_MS);
+
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.45,
+    maxOutputTokens,
+  };
+  if (model.startsWith('gemini-2.5-flash')) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: systemInstruction }],
+        },
+        contents,
+        generationConfig,
+      }),
+    });
+
+    clearTimeout(timeout);
+
+    if (!response.ok) {
+      const errBody = sanitizeErrorText(await response.text().catch(() => ''));
+      console.error(
+        `[chat-xire] Gemini HTTP error (${model}): status=${response.status} ${response.statusText} detail=${errBody.slice(0, 600)}`
+      );
+      const isQuotaError =
+        response.status === 429 ||
+        /quota|resource_exhausted|rate[\s_-]*limit/i.test(errBody);
+      return {
+        ok: false,
+        status: response.status,
+        code: isQuotaError ? 'QUOTA' : 'UPSTREAM',
+        errorMessage: `Gemini (${model}) HTTP ${response.status}: ${errBody.slice(0, 200)}`,
+      };
+    }
+
+    const data = (await response.json()) as {
+      candidates?: {
+        content?: {
+          parts?: { text?: string }[];
+        };
+      }[];
+    };
+
+    const candidateParts = data?.candidates?.[0]?.content?.parts ?? [];
+    const text = candidateParts
+      .map((p) => (typeof p.text === 'string' ? p.text : ''))
+      .join('')
+      .trim();
+
+    if (text) {
+      return { ok: true, text };
+    }
+
+    console.error(
+      `[chat-xire] Gemini (${model}) devolvió respuesta vacía:`,
+      JSON.stringify(data).slice(0, 400)
+    );
+    return {
+      ok: false,
+      status: 200,
+      code: 'UPSTREAM',
+      errorMessage: `Gemini (${model}) devolvió una respuesta vacía.`,
+    };
+  } catch (err) {
+    clearTimeout(timeout);
+    const errMsg = sanitizeErrorText(
+      err instanceof Error ? err.message : 'Error de red llamando a Gemini.'
+    );
+    console.error(`[chat-xire] Error de red/timeout con Gemini (${model}):`, errMsg);
+    return {
+      ok: false,
+      code: 'NETWORK',
+      errorMessage: errMsg,
+    };
+  }
+}
+
 async function callGeminiApi(
   apiKey: string,
   systemInstruction: string,
   contents: { role: 'user' | 'model'; parts: { text: string }[] }[],
   maxOutputTokens: number
 ): Promise<{ text: string; model: string }> {
-  let lastError = 'No se pudo obtener respuesta de Gemini.';
+  const initialModel = cachedActiveModel ?? PRIMARY_GEMINI_MODEL;
+  const triedModels = new Set<string>([initialModel]);
 
-  for (const model of GEMINI_MODELS) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 9_500);
+  const initialAttempt = await requestGeminiGenerate(
+    apiKey,
+    initialModel,
+    systemInstruction,
+    contents,
+    maxOutputTokens
+  );
 
-    const generationConfig: Record<string, unknown> = {
-      temperature: 0.45,
-      maxOutputTokens,
-    };
-    if (model === 'gemini-2.5-flash') {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  if (initialAttempt.ok) {
+    cachedActiveModel = initialModel;
+    console.info(`[chat-xire] OK con modelo: ${initialModel}`);
+    return { text: initialAttempt.text, model: initialModel };
+  }
+
+  if (cachedActiveModel === initialModel) {
+    cachedActiveModel = null;
+  }
+
+  let lastAttempt: Extract<GenerateAttemptResult, { ok: false }> = initialAttempt;
+
+  const shouldDiscover =
+    initialAttempt.status !== undefined &&
+    DISCOVERY_TRIGGER_STATUSES.has(initialAttempt.status);
+
+  if (shouldDiscover) {
+    const discoveredModels = await discoverActiveGeminiModels(apiKey, triedModels);
+    if (discoveredModels.length > 0) {
+      console.info(
+        `[chat-xire] Autodetección de modelos Gemini candidatos: ${discoveredModels.slice(0, 5).join(', ')}`
+      );
     }
 
-    try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemInstruction }],
-          },
-          contents,
-          generationConfig,
-        }),
-      });
-
-      clearTimeout(timeout);
-
-      if (!response.ok) {
-        const errBody = await response.text().catch(() => '');
-        console.error(
-          `[chat-xire] Gemini HTTP error (${model}): status=${response.status} ${response.statusText} detail=${errBody.slice(0, 600)}`
-        );
-        lastError = `Gemini (${model}) HTTP ${response.status}: ${errBody.slice(0, 200)}`;
-        continue;
-      }
-
-      const data = (await response.json()) as {
-        candidates?: {
-          content?: {
-            parts?: { text?: string }[];
-          };
-        }[];
-      };
-
-      const candidateParts = data?.candidates?.[0]?.content?.parts ?? [];
-      const text = candidateParts
-        .map((p) => (typeof p.text === 'string' ? p.text : ''))
-        .join('')
-        .trim();
-
-      if (text) {
-        return { text, model };
-      }
-      console.error(
-        `[chat-xire] Gemini (${model}) devolvió respuesta vacía:`,
-        JSON.stringify(data).slice(0, 400)
+    for (const candidate of discoveredModels.slice(0, MAX_DISCOVERY_RETRIES)) {
+      triedModels.add(candidate);
+      const retryAttempt = await requestGeminiGenerate(
+        apiKey,
+        candidate,
+        systemInstruction,
+        contents,
+        maxOutputTokens
       );
-      lastError = `Gemini (${model}) devolvió una respuesta vacía.`;
-    } catch (err) {
-      clearTimeout(timeout);
-      const errMsg =
-        err instanceof Error ? err.message : 'Error de red llamando a Gemini.';
-      console.error(`[chat-xire] Error de red/timeout con Gemini (${model}):`, errMsg);
-      lastError = errMsg;
+
+      if (retryAttempt.ok) {
+        cachedActiveModel = candidate;
+        console.info(`[chat-xire] OK con modelo: ${candidate}`);
+        return { text: retryAttempt.text, model: candidate };
+      }
+
+      lastAttempt = retryAttempt;
     }
   }
 
-  throw new Error(lastError);
+  throw new GeminiUpstreamError(
+    lastAttempt.errorMessage,
+    lastAttempt.code,
+    lastAttempt.status
+  );
 }
 
 export default async function handler(
@@ -631,13 +851,27 @@ export default async function handler(
       model: result.model,
     });
   } catch (err) {
-    const msg =
+    const rawMsg =
       err instanceof Error ? err.message : 'Error consultando Gemini.';
+    const msg = sanitizeErrorText(rawMsg);
+    const isQuota = err instanceof GeminiUpstreamError && err.code === 'QUOTA';
+    const isNetwork =
+      err instanceof GeminiUpstreamError && err.code === 'NETWORK';
+    const statusCode = isQuota ? 429 : 503;
+
     console.error('[chat-xire] Error al procesar la petición:', msg);
-    sendJson(res, 502, {
+    sendJson(res, statusCode, {
       ok: false,
       fallback: true,
-      error: msg,
+      mode,
+      reply: null,
+      action: null,
+      prompt: null,
+      error: isQuota
+        ? 'Límite temporal de consultas de IA alcanzado. Usando respaldo local.'
+        : isNetwork
+          ? 'No fue posible conectar con el servicio de IA. Usando respaldo local.'
+          : msg,
     });
   }
 }
