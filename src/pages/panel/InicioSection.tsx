@@ -13,7 +13,12 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import { parseBloquesActivos } from '@/lib/branding';
+import {
+  getSidebarConfigParaGiro,
+  getSidebarVisibilityFlags,
+  parseGiroMaestro,
+  parseModulosActivos,
+} from '@/config/girosConfig';
 import { esHoyLocal, formatearFechaHora, formatearMonedaMXN } from '@/lib/format';
 import type {
   Empresa,
@@ -108,9 +113,22 @@ export function InicioSection({
     perfil.rol === 'dueno' ||
     perfil.rol === 'admin' ||
     perfil.rol === 'contador';
-  const agendaActiva = Boolean(
-    parseBloquesActivos(empresa.bloques_activos).agenda_citas
+  const giroMaestro = parseGiroMaestro(empresa.giro_maestro, empresa.giro);
+  const modulosActivos = parseModulosActivos(
+    empresa.modulos_activos,
+    giroMaestro,
+    empresa.bloques_activos,
+    empresa.identidad_visual
   );
+  const sidebarFlags = getSidebarVisibilityFlags(giroMaestro, modulosActivos);
+  const sidebarConfig = getSidebarConfigParaGiro(giroMaestro, modulosActivos);
+  const ordenesLabel =
+    sidebarConfig.find((item) => item.id === 'ordenes')?.label ??
+    'Nueva orden / POS';
+  const agendaLabel =
+    sidebarConfig.find((item) => item.id === 'agenda')?.label ??
+    'Agenda / Citas';
+  const agendaActiva = sidebarFlags.agenda;
 
   return (
     <div className="space-y-6">
@@ -126,22 +144,32 @@ export function InicioSection({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate('ordenes')}
-            className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
-          >
-            <Plus className="h-4 w-4" />
-            Nueva orden / POS
-          </button>
+          {sidebarFlags.posMostrador && (
+            <button
+              type="button"
+              onClick={() => onNavigate('ordenes')}
+              className="btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition"
+            >
+              <Plus className="h-4 w-4" />
+              {ordenesLabel}
+            </button>
+          )}
           {agendaActiva && (
             <button
               type="button"
               onClick={() => onNavigate('agenda')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              className={
+                sidebarFlags.posMostrador
+                  ? 'inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50'
+                  : 'btn-brand-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-sm font-semibold transition'
+              }
             >
-              <CalendarDays className="text-brand-accent h-4 w-4" />
-              Agenda / Citas
+              <CalendarDays
+                className={
+                  sidebarFlags.posMostrador ? 'text-brand-accent h-4 w-4' : 'h-4 w-4'
+                }
+              />
+              {agendaLabel}
             </button>
           )}
           {puedeVerFinanzas && (

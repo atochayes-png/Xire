@@ -20,8 +20,14 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
+  getSidebarItemsParaEmpresa,
+  getSidebarVisibilityFlags,
+  GIROS_CONFIG,
+  parseGiroMaestro,
+  parseModulosActivos,
+} from '@/config/girosConfig';
+import {
   getBrandCssVars,
-  parseBloquesActivos,
   parseIdentidadVisual,
 } from '@/lib/branding';
 import { formatearCelularMX } from '@/lib/phone';
@@ -84,20 +90,36 @@ export function PanelPage() {
 
   const empresaId = perfil?.empresa_id ?? null;
 
-  const bloquesActivos = useMemo(
-    () => parseBloquesActivos(empresa?.bloques_activos),
-    [empresa?.bloques_activos]
+  const giroMaestro = useMemo(
+    () => parseGiroMaestro(empresa?.giro_maestro, empresa?.giro),
+    [empresa?.giro, empresa?.giro_maestro]
   );
-  const agendaCitasActivo = Boolean(bloquesActivos.agenda_citas);
+
+  const modulosActivos = useMemo(
+    () =>
+      parseModulosActivos(
+        empresa?.modulos_activos,
+        giroMaestro,
+        empresa?.bloques_activos,
+        empresa?.identidad_visual
+      ),
+    [
+      empresa?.bloques_activos,
+      empresa?.identidad_visual,
+      empresa?.modulos_activos,
+      giroMaestro,
+    ]
+  );
+
+  const sidebarFlags = useMemo(
+    () => getSidebarVisibilityFlags(giroMaestro, modulosActivos),
+    [giroMaestro, modulosActivos]
+  );
 
   const navItems = useMemo(() => {
     if (!perfil) return [];
-    return PANEL_NAV_ITEMS.filter(
-      (item) =>
-        item.allowedRoles.includes(perfil.rol) &&
-        (!item.requiresAgenda || agendaCitasActivo)
-    );
-  }, [agendaCitasActivo, perfil]);
+    return getSidebarItemsParaEmpresa(giroMaestro, modulosActivos, perfil.rol);
+  }, [giroMaestro, modulosActivos, perfil]);
 
   const identidad = useMemo(
     () => parseIdentidadVisual(empresa?.identidad_visual),
@@ -111,10 +133,14 @@ export function PanelPage() {
       setActiveSection('inicio');
       return;
     }
-    if (activeSection === 'agenda' && empresa && !agendaCitasActivo) {
+    if (empresa && activeSection === 'agenda' && !sidebarFlags.agenda) {
+      setActiveSection('inicio');
+      return;
+    }
+    if (empresa && activeSection === 'ordenes' && !sidebarFlags.posMostrador) {
       setActiveSection('inicio');
     }
-  }, [activeSection, agendaCitasActivo, empresa, perfil]);
+  }, [activeSection, empresa, perfil, sidebarFlags.agenda, sidebarFlags.posMostrador]);
 
   useEffect(() => {
     setLogoLoadError(false);
@@ -425,11 +451,9 @@ export function PanelPage() {
           <h1 className="truncate text-sm font-bold text-slate-900">
             {empresa?.nombre ?? 'Mi Negocio'}
           </h1>
-          {empresa?.giro && (
-            <p className="truncate text-[11px] text-slate-500">
-              {empresa.giro}
-            </p>
-          )}
+          <p className="truncate text-[11px] text-slate-500">
+            {empresa?.giro?.trim() || GIROS_CONFIG[giroMaestro].nombre}
+          </p>
         </div>
 
         {empresa && (
@@ -613,7 +637,8 @@ export function PanelPage() {
               <p className="text-xs font-medium text-slate-500">
                 Panel Operativo ·{' '}
                 <span className="font-bold text-slate-900">
-                  {PANEL_NAV_ITEMS.find((i) => i.id === activeSection)?.label}
+                  {navItems.find((i) => i.id === activeSection)?.label ??
+                    PANEL_NAV_ITEMS.find((i) => i.id === activeSection)?.label}
                 </span>
               </p>
               {realtimeConnected && (
@@ -725,7 +750,7 @@ export function PanelPage() {
             />
           )}
 
-          {activeSection === 'ordenes' && (
+          {activeSection === 'ordenes' && sidebarFlags.posMostrador && (
             <OrdenesSection
               empresaId={empresaId}
               perfil={perfil}
@@ -735,7 +760,7 @@ export function PanelPage() {
             />
           )}
 
-          {empresa && activeSection === 'agenda' && agendaCitasActivo && (
+          {empresa && activeSection === 'agenda' && sidebarFlags.agenda && (
             <AgendaSection
               empresaId={empresaId}
               empresa={empresa}

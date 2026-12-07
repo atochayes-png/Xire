@@ -8,11 +8,15 @@ import {
 } from 'react';
 import {
   AlertCircle,
+  Banknote,
   Bot,
+  Briefcase,
   Building2,
   CalendarDays,
   CheckCircle2,
   Clock,
+  CreditCard,
+  FileCheck2,
   Image as ImageIcon,
   Landmark,
   Loader2,
@@ -21,13 +25,33 @@ import {
   Palette,
   Save,
   ShieldCheck,
+  ShoppingBag,
+  Sliders,
+  Smartphone,
   Sparkles,
   Store,
   Trash2,
   Truck,
   Upload,
+  Utensils,
   Wand2,
+  Wrench,
 } from 'lucide-react';
+import {
+  DEFAULT_MEDIOS_PAGO_DIGITALES,
+  DEFAULT_MODULOS_VACIOS,
+  getDefaultModulosParaGiro,
+  GIROS_CONFIG,
+  GIROS_MAESTROS_LIST,
+  MODULOS_OPERATIVOS_META,
+  parseGiroMaestro,
+  parseMediosPagoDigitales,
+  parseModulosActivos,
+  type GiroMaestroId,
+  type MediosPagoDigitales,
+  type ModuloOperativoKey,
+  type ModulosActivos,
+} from '@/config/girosConfig';
 import {
   buildChatXireContextPayload,
   buildFallbackPromptGenerado,
@@ -44,7 +68,6 @@ import {
   mergeIdentidadVisual,
   normalizeHexColor,
   PALETAS_MARCA_SUGERIDAS,
-  parseBloquesActivos,
   parseDatosCobro,
   parseIdentidadVisual,
   uploadXireMediaImage,
@@ -110,6 +133,14 @@ const TONOS_ASISTENTE: {
   },
 ];
 
+const GIRO_ICONS: Record<GiroMaestroId, typeof Store> = {
+  gastronomia: Utensils,
+  comercio: ShoppingBag,
+  citas: CalendarDays,
+  talleres: Wrench,
+  captacion: Briefcase,
+};
+
 export function ConfiguracionSection({
   empresa,
   perfil,
@@ -120,6 +151,18 @@ export function ConfiguracionSection({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const paletteCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const syncedEmpresaIdRef = useRef<string | null>(null);
+
+  // Arquitectura camaleónica (5 Giros Maestros + Interruptores + Economía Digital)
+  const [giroMaestro, setGiroMaestro] = useState<GiroMaestroId>('comercio');
+  const [modulosActivos, setModulosActivos] = useState<ModulosActivos>(() => ({
+    ...DEFAULT_MODULOS_VACIOS,
+  }));
+  const [giroPrecargadoNotice, setGiroPrecargadoNotice] = useState<string | null>(
+    null
+  );
+  const [requisitosCalificacion, setRequisitosCalificacion] = useState('');
+  const [mediosPagoDigitales, setMediosPagoDigitales] =
+    useState<MediosPagoDigitales>(() => ({ ...DEFAULT_MEDIOS_PAGO_DIGITALES }));
 
   // Identidad visual y contacto
   const [logoUrl, setLogoUrl] = useState('');
@@ -155,9 +198,6 @@ export function ConfiguracionSection({
   const [promptNegocio, setPromptNegocio] = useState('');
   const [generatingPrompt, setGeneratingPrompt] = useState(false);
 
-  // Bloques activos (Agenda / Citas)
-  const [agendaCitasActivo, setAgendaCitasActivo] = useState(false);
-
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -167,14 +207,42 @@ export function ConfiguracionSection({
     [horariosEstructurados]
   );
 
+  const modulosOrdenados = useMemo(() => {
+    const sugeridos = GIROS_CONFIG[giroMaestro].modulosSugeridos;
+    const rank = new Map<ModuloOperativoKey, number>();
+    sugeridos.forEach((key, index) => rank.set(key, index));
+
+    return [...MODULOS_OPERATIVOS_META].sort((a, b) => {
+      const ra = rank.get(a.key) ?? 999;
+      const rb = rank.get(b.key) ?? 999;
+      return ra - rb;
+    });
+  }, [giroMaestro]);
+
   useEffect(() => {
     if (syncedEmpresaIdRef.current === empresa.id) return;
     syncedEmpresaIdRef.current = empresa.id;
 
+    const parsedGiro = parseGiroMaestro(empresa.giro_maestro, empresa.giro);
+    const parsedModulos = parseModulosActivos(
+      empresa.modulos_activos,
+      parsedGiro,
+      empresa.bloques_activos,
+      empresa.identidad_visual
+    );
+    const parsedMediosPago = parseMediosPagoDigitales(
+      empresa.medios_pago_digitales
+    );
+
     const identidad = parseIdentidadVisual(empresa.identidad_visual);
     const cobro = parseDatosCobro(empresa.datos_cobro);
     const fiscales = leerJsonObjeto(empresa.datos_fiscales);
-    const bloques = parseBloquesActivos(empresa.bloques_activos);
+
+    setGiroMaestro(parsedGiro);
+    setModulosActivos(parsedModulos);
+    setGiroPrecargadoNotice(null);
+    setRequisitosCalificacion(empresa.requisitos_calificacion ?? '');
+    setMediosPagoDigitales(parsedMediosPago);
 
     setLogoUrl(identidad.logo_url);
     setColorPrimario(identidad.color_primario);
@@ -205,16 +273,49 @@ export function ConfiguracionSection({
       setHorariosEstructurados(buildDefaultHorariosEstructurados());
       setHorariosPersonalizados(false);
     }
-    setTieneEnvio(asistente.tiene_envio);
+    setTieneEnvio(parsedModulos.delivery_envios);
     setDetallesEnvio(asistente.detalles_envio);
     setReglasNegocio(asistente.reglas_negocio);
     setPromptNegocio(
       asistente.prompt_negocio?.trim() ||
         buildPlantillaPromptNegocio(empresa.nombre, empresa.giro)
     );
-
-    setAgendaCitasActivo(Boolean(bloques.agenda_citas));
   }, [empresa]);
+
+  function handleSelectGiroMaestro(nuevoGiro: GiroMaestroId) {
+    if (!esDueno) return;
+    const defaults = getDefaultModulosParaGiro(nuevoGiro);
+    setGiroMaestro(nuevoGiro);
+    setModulosActivos(defaults);
+    setTieneEnvio(defaults.delivery_envios);
+    setGiroPrecargadoNotice(
+      `Se precargaron los interruptores recomendados para "${GIROS_CONFIG[nuevoGiro].nombre}". Ajusta los que necesites y presiona "Guardar cambios".`
+    );
+  }
+
+  function handleToggleModuloOperativo(key: ModuloOperativoKey) {
+    if (!esDueno) return;
+    setModulosActivos((prev) => {
+      const nextValue = !prev[key];
+      if (key === 'delivery_envios') {
+        setTieneEnvio(nextValue);
+      }
+      return {
+        ...prev,
+        [key]: nextValue,
+      };
+    });
+  }
+
+  function handleToggleMedioPago(
+    key: 'efectivo' | 'transferencia_spei' | 'tarjeta' | 'billetera_digital'
+  ) {
+    if (!esDueno) return;
+    setMediosPagoDigitales((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  }
 
   async function handleLogoChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -510,7 +611,7 @@ export function ConfiguracionSection({
     const nextBloquesActivos: Json = mergeBloquesActivos(
       empresa.bloques_activos,
       {
-        agenda_citas: agendaCitasActivo,
+        agenda_citas: modulosActivos.agenda_citas,
       }
     );
 
@@ -528,11 +629,23 @@ export function ConfiguracionSection({
       regimen: regimen.trim(),
     };
 
+    const nextMediosPagoDigitales: Json = {
+      efectivo: mediosPagoDigitales.efectivo,
+      transferencia_spei: mediosPagoDigitales.transferencia_spei,
+      tarjeta: mediosPagoDigitales.tarjeta,
+      billetera_digital: mediosPagoDigitales.billetera_digital,
+      detalle_cuenta: mediosPagoDigitales.detalle_cuenta.trim(),
+    };
+
     setSaving(true);
 
     const { error } = await supabase
       .from('empresas')
       .update({
+        giro_maestro: giroMaestro,
+        modulos_activos: modulosActivos as unknown as Json,
+        requisitos_calificacion: requisitosCalificacion.trim(),
+        medios_pago_digitales: nextMediosPagoDigitales,
         identidad_visual: nextIdentidadVisual,
         bloques_activos: nextBloquesActivos,
         datos_cobro: nextDatosCobro,
@@ -551,10 +664,11 @@ export function ConfiguracionSection({
     setWhatsapp(cleanWhatsapp);
     setNombreAsistente(cleanNombreAsistente);
     setHorariosPersonalizados(true);
+    setGiroPrecargadoNotice(null);
     await onRefreshData();
     setSaving(false);
     setSuccessMsg(
-      'Configuración, horarios, asistente virtual, datos de cobro e información fiscal actualizados correctamente.'
+      'Configuración camaleónica, módulos operativos, medios de pago, horarios, asistente e información fiscal actualizados correctamente.'
     );
   }
 
@@ -598,6 +712,197 @@ export function ConfiguracionSection({
       )}
 
       <form onSubmit={handleSaveConfig} className="grid gap-6 lg:grid-cols-2">
+        {/* Giro Maestro Camaleónico (Selector de 5 tarjetas) */}
+        <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="text-brand-accent h-4 w-4" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Giro Maestro del Negocio (Modo Camaleónico)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Elige el modelo operativo de tu negocio. XIRE adapta automáticamente tu menú lateral y precarga los interruptores recomendados.
+                </p>
+              </div>
+            </div>
+            <span className="badge-brand-accent rounded-full px-2.5 py-1 text-[11px] font-bold">
+              {GIROS_CONFIG[giroMaestro].nombre}
+            </span>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {GIROS_MAESTROS_LIST.map((giroItem) => {
+              const Icon = GIRO_ICONS[giroItem.id];
+              const selected = giroMaestro === giroItem.id;
+              return (
+                <button
+                  key={giroItem.id}
+                  type="button"
+                  disabled={!esDueno}
+                  onClick={() => handleSelectGiroMaestro(giroItem.id)}
+                  className={`group flex flex-col justify-between rounded-2xl border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                    selected
+                      ? 'border-slate-900 bg-slate-900/5 ring-2 ring-slate-900/15 shadow-xs'
+                      : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border ${
+                          selected
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 group-hover:bg-white'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </span>
+                      {selected && (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      )}
+                    </div>
+
+                    <p className="mt-3 text-xs font-bold text-slate-900">
+                      {giroItem.nombre}
+                    </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                      {giroItem.ejemplos.slice(0, 4).join(' · ')}
+                    </p>
+                  </div>
+
+                  <span
+                    className={`mt-3 inline-flex w-fit rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                      selected
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {giroItem.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {giroPrecargadoNotice && (
+            <div className="flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-sky-900">
+              <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
+              <span>{giroPrecargadoNotice}</span>
+            </div>
+          )}
+        </section>
+
+        {/* Interruptores Operativos de tu Negocio */}
+        <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <Sliders className="text-brand-accent h-4 w-4" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Interruptores Operativos de tu Negocio
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Enciende o apaga cada capacidad operativa según cómo trabaja tu equipo hoy.
+                </p>
+              </div>
+            </div>
+            <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
+              {Object.values(modulosActivos).filter(Boolean).length} módulos activos
+            </span>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            {modulosOrdenados.map((meta) => {
+              const activo = modulosActivos[meta.key];
+              const esRecomendado =
+                GIROS_CONFIG[giroMaestro].modulosDefault[meta.key];
+              return (
+                <div
+                  key={meta.key}
+                  className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 transition ${
+                    activo
+                      ? 'border-emerald-200 bg-emerald-50/40'
+                      : 'border-slate-200 bg-slate-50/50'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="text-xs font-bold text-slate-900">
+                        {meta.pregunta}
+                      </p>
+                      {esRecomendado && (
+                        <span className="rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                          Recomendado
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                      {meta.descripcion}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={activo}
+                    aria-label={meta.pregunta}
+                    disabled={!esDueno}
+                    onClick={() => handleToggleModuloOperativo(meta.key)}
+                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                      activo
+                        ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+                        : 'border-slate-200 bg-white text-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                        activo ? 'bg-emerald-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                          activo ? 'translate-x-3.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                    <span>{activo ? 'Sí' : 'No'}</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {(giroMaestro === 'captacion' ||
+            modulosActivos.filtro_leads_documentos) && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
+              <div className="flex items-start gap-2.5">
+                <FileCheck2 className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div className="w-full">
+                  <label
+                    htmlFor="xire-requisitos-calificacion"
+                    className="block text-xs font-bold text-slate-900"
+                  >
+                    Requisitos para Calificar Prospectos (Aduana Comercial)
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-slate-600">
+                    Define qué información o documentos debe cumplir el prospecto (ej. INE, comprobante de ingresos, presupuesto mínimo, zona o enganche) antes de agendar visita o pasar con un asesor.
+                  </p>
+                  <textarea
+                    id="xire-requisitos-calificacion"
+                    rows={3}
+                    disabled={!esDueno}
+                    value={requisitosCalificacion}
+                    onChange={(e) => setRequisitosCalificacion(e.target.value)}
+                    placeholder="Ej. 1) Presupuesto o crédito preaprobado, 2) Zona de interés, 3) Identificación oficial (INE) y comprobante de domicilio para apartados o visitas."
+                    className="mt-2.5 w-full rounded-xl border border-amber-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 disabled:bg-slate-100 disabled:text-slate-500"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+
         {/* Identidad Visual y Contacto del Negocio */}
         <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
@@ -985,6 +1290,132 @@ export function ConfiguracionSection({
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Medios de Pago Digitales (Economía Digital) */}
+        <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div className="flex items-center gap-2">
+              <CreditCard className="text-brand-accent h-4 w-4" />
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Medios de Pago Digitales (Economía Digital)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Declara con transparencia los medios electrónicos y cuentas receptoras autorizadas de tu negocio.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-5 lg:grid-cols-12">
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:col-span-7">
+              {[
+                {
+                  key: 'transferencia_spei' as const,
+                  label: 'Transferencia SPEI',
+                  desc: 'Pagos interbancarios directos por CLABE.',
+                  icon: Landmark,
+                },
+                {
+                  key: 'billetera_digital' as const,
+                  label: 'Billeteras (Spin / Nu / Mercado Pago)',
+                  desc: 'Depósitos o transferencias a cuenta digital.',
+                  icon: Smartphone,
+                },
+                {
+                  key: 'tarjeta' as const,
+                  label: 'Tarjeta / Terminal',
+                  desc: 'Cobro con terminal física o link de pago.',
+                  icon: CreditCard,
+                },
+                {
+                  key: 'efectivo' as const,
+                  label: 'Efectivo',
+                  desc: 'Pago en efectivo en mostrador o contra entrega.',
+                  icon: Banknote,
+                },
+              ].map((medio) => {
+                const Icon = medio.icon;
+                const enabled = mediosPagoDigitales[medio.key];
+                return (
+                  <div
+                    key={medio.key}
+                    className={`flex items-center justify-between gap-3 rounded-xl border p-3.5 transition ${
+                      enabled
+                        ? 'border-sky-200 bg-sky-50/40'
+                        : 'border-slate-200 bg-slate-50/50'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <Icon className="text-brand-accent mt-0.5 h-4 w-4 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-slate-900">
+                          {medio.label}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {medio.desc}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      aria-label={medio.label}
+                      disabled={!esDueno}
+                      onClick={() => handleToggleMedioPago(medio.key)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                        enabled
+                          ? 'border-sky-300 bg-sky-100 text-sky-900'
+                          : 'border-slate-200 bg-white text-slate-600'
+                      }`}
+                    >
+                      <span
+                        className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                          enabled ? 'bg-sky-600' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                            enabled ? 'translate-x-3.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                      <span>{enabled ? 'Activo' : 'No'}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="lg:col-span-5">
+              <label
+                htmlFor="xire-detalle-cuenta-digital"
+                className="block text-xs font-semibold text-slate-800"
+              >
+                Datos de transferencia / cuenta receptora
+              </label>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Registra CLABE SPEI, número de tarjeta Spin/Nu, usuario de Mercado Pago o indicaciones para enviar comprobante.
+              </p>
+              <textarea
+                id="xire-detalle-cuenta-digital"
+                rows={4}
+                disabled={!esDueno}
+                value={mediosPagoDigitales.detalle_cuenta}
+                onChange={(e) =>
+                  setMediosPagoDigitales((prev) => ({
+                    ...prev,
+                    detalle_cuenta: e.target.value,
+                  }))
+                }
+                placeholder="Ej. Nu México CLABE 638180000123456789 · Mercado Pago alias: xire.tienda · Enviar captura por WhatsApp."
+                className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:bg-slate-50 disabled:text-slate-500"
+              />
             </div>
           </div>
         </section>
@@ -1423,7 +1854,7 @@ export function ConfiguracionSection({
                 </div>
               </div>
 
-              {/* Switch de Módulo Agenda / Citas */}
+              {/* Estado sincronizado de Agenda / Citas */}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                 <div className="flex items-start gap-2.5">
                   <CalendarDays className="text-brand-accent mt-0.5 h-4 w-4 shrink-0" />
@@ -1432,36 +1863,25 @@ export function ConfiguracionSection({
                       Módulo de Agenda / Citas
                     </p>
                     <p className="text-[11px] text-slate-500">
-                      Habilita la gestión de citas en tu panel y reservas en línea dentro de tu horario configurado.
+                      Se controla desde los Interruptores Operativos superiores y respeta tu horario configurado.
                     </p>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={agendaCitasActivo}
-                  disabled={!esDueno}
-                  onClick={() => setAgendaCitasActivo((prev) => !prev)}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                    agendaCitasActivo
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                    modulosActivos.agenda_citas
                       ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                       : 'border-slate-200 bg-white text-slate-600'
                   }`}
                 >
                   <span
-                    className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
-                      agendaCitasActivo ? 'bg-emerald-600' : 'bg-slate-300'
+                    className={`h-2 w-2 rounded-full ${
+                      modulosActivos.agenda_citas ? 'bg-emerald-500' : 'bg-slate-400'
                     }`}
-                  >
-                    <span
-                      className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
-                        agendaCitasActivo ? 'translate-x-3.5' : 'translate-x-0.5'
-                      }`}
-                    />
-                  </span>
-                  <span>{agendaCitasActivo ? 'Activo' : 'Desactivado'}</span>
-                </button>
+                  />
+                  {modulosActivos.agenda_citas ? 'Activo' : 'Desactivado'}
+                </span>
               </div>
 
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
@@ -1478,7 +1898,14 @@ export function ConfiguracionSection({
                     role="switch"
                     aria-checked={tieneEnvio}
                     disabled={!esDueno}
-                    onClick={() => setTieneEnvio((prev) => !prev)}
+                    onClick={() => {
+                      const next = !tieneEnvio;
+                      setTieneEnvio(next);
+                      setModulosActivos((prev) => ({
+                        ...prev,
+                        delivery_envios: next,
+                      }));
+                    }}
                     className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                       tieneEnvio
                         ? 'border-sky-200 bg-sky-50 text-sky-800'

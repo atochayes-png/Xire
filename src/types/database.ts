@@ -13,6 +13,13 @@ export type RolUsuario =
   | 'operativo'
   | 'contador';
 
+export type GiroMaestro =
+  | 'gastronomia'
+  | 'comercio'
+  | 'citas'
+  | 'talleres'
+  | 'captacion';
+
 export type EstadoOrden =
   | 'pendiente'
   | 'en_preparacion'
@@ -132,6 +139,10 @@ export interface Database {
           nombre: string;
           slug: string;
           giro: string | null;
+          giro_maestro?: GiroMaestro;
+          modulos_activos?: Json;
+          requisitos_calificacion?: string | null;
+          medios_pago_digitales?: Json;
           datos_cobro: Json;
           datos_fiscales: Json;
           bloques_activos: Json;
@@ -145,6 +156,10 @@ export interface Database {
           nombre: string;
           slug: string;
           giro?: string | null;
+          giro_maestro?: GiroMaestro;
+          modulos_activos?: Json;
+          requisitos_calificacion?: string | null;
+          medios_pago_digitales?: Json;
           datos_cobro?: Json;
           datos_fiscales?: Json;
           bloques_activos?: Json;
@@ -158,6 +173,10 @@ export interface Database {
           nombre?: string;
           slug?: string;
           giro?: string | null;
+          giro_maestro?: GiroMaestro;
+          modulos_activos?: Json;
+          requisitos_calificacion?: string | null;
+          medios_pago_digitales?: Json;
           datos_cobro?: Json;
           datos_fiscales?: Json;
           bloques_activos?: Json;
