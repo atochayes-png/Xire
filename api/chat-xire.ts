@@ -107,7 +107,7 @@ const PRIMARY_GEMINI_MODEL = 'gemini-3.8-flash';
 const GEMINI_MODELS_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models';
 const DISCOVERY_TRIGGER_STATUSES = new Set([400, 404, 429]);
-const GENERATE_TIMEOUT_MS = 8_500;
+const GENERATE_TIMEOUT_MS = 25_000;
 const DISCOVER_TIMEOUT_MS = 4_500;
 const MAX_DISCOVERY_RETRIES = 3;
 
@@ -563,33 +563,40 @@ async function discoverActiveGeminiModels(
   }
 }
 
-type GenerateAttemptResult =
-  | { ok: true; text: string }
-  | {
-      ok: false;
-      status?: number;
-      code: 'QUOTA' | 'NETWORK' | 'UPSTREAM';
-      errorMessage: string;
-    };
+type GenerateAttemptSuccess = { ok: true; text: string };
+
+type GenerateAttemptFailure = {
+  ok: false;
+  status?: number;
+  code: 'QUOTA' | 'NETWORK' | 'UPSTREAM';
+  errorMessage: string;
+};
+
+type GenerateAttemptResult = GenerateAttemptSuccess | GenerateAttemptFailure;
+
+function isGenerateSuccess(
+  result: GenerateAttemptResult
+): result is GenerateAttemptSuccess {
+  return result.ok;
+}
 
 async function requestGeminiGenerate(
   apiKey: string,
   model: string,
   systemInstruction: string,
   contents: { role: 'user' | 'model'; parts: { text: string }[] }[],
-  maxOutputTokens: number
+  maxOutputTokens = 700,
+  useThinkingConfig = true
 ): Promise<GenerateAttemptResult> {
   const endpoint = `${GEMINI_MODELS_ENDPOINT}/${model}:generateContent?key=${apiKey}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), GENERATE_TIMEOUT_MS);
 
   const generationConfig: Record<string, unknown> = {
-    temperature: 0.45,
+    temperature: 0.5,
     maxOutputTokens,
+    ...(useThinkingConfig ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
   };
-  if (model.startsWith('gemini-2.5-flash')) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
 
   try {
     const response = await fetch(endpoint, {
@@ -609,6 +616,25 @@ async function requestGeminiGenerate(
 
     if (!response.ok) {
       const errBody = sanitizeErrorText(await response.text().catch(() => ''));
+
+      if (
+        useThinkingConfig &&
+        response.status === 400 &&
+        /thinking/i.test(errBody)
+      ) {
+        console.warn(
+          `[chat-xire] Modelo ${model} no soporta thinkingConfig; reintentando sin thinkingConfig.`
+        );
+        return requestGeminiGenerate(
+          apiKey,
+          model,
+          systemInstruction,
+          contents,
+          maxOutputTokens,
+          false
+        );
+      }
+
       console.error(
         `[chat-xire] Gemini HTTP error (${model}): status=${response.status} ${response.statusText} detail=${errBody.slice(0, 600)}`
       );
@@ -669,7 +695,7 @@ async function callGeminiApi(
   apiKey: string,
   systemInstruction: string,
   contents: { role: 'user' | 'model'; parts: { text: string }[] }[],
-  maxOutputTokens: number
+  maxOutputTokens = 700
 ): Promise<{ text: string; model: string }> {
   const initialModel = cachedActiveModel ?? PRIMARY_GEMINI_MODEL;
   const triedModels = new Set<string>([initialModel]);
@@ -682,55 +708,55 @@ async function callGeminiApi(
     maxOutputTokens
   );
 
-  if (initialAttempt.ok) {
+  if (isGenerateSuccess(initialAttempt)) {
     cachedActiveModel = initialModel;
     console.info(`[chat-xire] OK con modelo: ${initialModel}`);
     return { text: initialAttempt.text, model: initialModel };
-  }
-
-  if (cachedActiveModel === initialModel) {
-    cachedActiveModel = null;
-  }
-
-  let lastAttempt: Extract<GenerateAttemptResult, { ok: false }> = initialAttempt;
-
-  const shouldDiscover =
-    initialAttempt.status !== undefined &&
-    DISCOVERY_TRIGGER_STATUSES.has(initialAttempt.status);
-
-  if (shouldDiscover) {
-    const discoveredModels = await discoverActiveGeminiModels(apiKey, triedModels);
-    if (discoveredModels.length > 0) {
-      console.info(
-        `[chat-xire] Autodetección de modelos Gemini candidatos: ${discoveredModels.slice(0, 5).join(', ')}`
-      );
+  } else {
+    if (cachedActiveModel === initialModel) {
+      cachedActiveModel = null;
     }
 
-    for (const candidate of discoveredModels.slice(0, MAX_DISCOVERY_RETRIES)) {
-      triedModels.add(candidate);
-      const retryAttempt = await requestGeminiGenerate(
-        apiKey,
-        candidate,
-        systemInstruction,
-        contents,
-        maxOutputTokens
-      );
+    let lastAttempt: GenerateAttemptFailure = initialAttempt;
 
-      if (retryAttempt.ok) {
-        cachedActiveModel = candidate;
-        console.info(`[chat-xire] OK con modelo: ${candidate}`);
-        return { text: retryAttempt.text, model: candidate };
+    const shouldDiscover =
+      initialAttempt.status !== undefined &&
+      DISCOVERY_TRIGGER_STATUSES.has(initialAttempt.status);
+
+    if (shouldDiscover) {
+      const discoveredModels = await discoverActiveGeminiModels(apiKey, triedModels);
+      if (discoveredModels.length > 0) {
+        console.info(
+          `[chat-xire] Autodetección de modelos Gemini candidatos: ${discoveredModels.slice(0, 5).join(', ')}`
+        );
       }
 
-      lastAttempt = retryAttempt;
-    }
-  }
+      for (const candidate of discoveredModels.slice(0, MAX_DISCOVERY_RETRIES)) {
+        triedModels.add(candidate);
+        const retryAttempt = await requestGeminiGenerate(
+          apiKey,
+          candidate,
+          systemInstruction,
+          contents,
+          maxOutputTokens
+        );
 
-  throw new GeminiUpstreamError(
-    lastAttempt.errorMessage,
-    lastAttempt.code,
-    lastAttempt.status
-  );
+        if (isGenerateSuccess(retryAttempt)) {
+          cachedActiveModel = candidate;
+          console.info(`[chat-xire] OK con modelo: ${candidate}`);
+          return { text: retryAttempt.text, model: candidate };
+        } else {
+          lastAttempt = retryAttempt;
+        }
+      }
+    }
+
+    throw new GeminiUpstreamError(
+      lastAttempt.errorMessage,
+      lastAttempt.code,
+      lastAttempt.status
+    );
+  }
 }
 
 export default async function handler(
@@ -792,7 +818,7 @@ export default async function handler(
         apiKey,
         systemInstruction,
         [{ role: 'user', parts: [{ text: userPrompt }] }],
-        800
+        700
       );
 
       sendJson(res, 200, {
@@ -840,7 +866,7 @@ export default async function handler(
     }
 
     const systemInstruction = buildChatSystemInstruction(context);
-    const result = await callGeminiApi(apiKey, systemInstruction, contents, 1300);
+    const result = await callGeminiApi(apiKey, systemInstruction, contents, 700);
     const { reply, action } = parseXireAction(result.text);
 
     sendJson(res, 200, {
