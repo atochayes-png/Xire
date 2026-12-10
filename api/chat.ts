@@ -193,11 +193,17 @@ const PRIMARY_GEMINI_MODEL = 'gemini-2.5-flash';
 const GEMINI_MODELS_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models';
 const DISCOVERY_TRIGGER_STATUSES = new Set([400, 404, 429]);
-const GENERATE_TIMEOUT_MS = 22_000;
-const DISCOVER_TIMEOUT_MS = 4_500;
+const GENERATE_TIMEOUT_MS = 18_000;
+const DISCOVER_TIMEOUT_MS = 3_500;
 const SUPABASE_FETCH_TIMEOUT_MS = 4_500;
-const MAX_DISCOVERY_RETRIES = 3;
-const MAX_PROMPT_CATALOG_ITEMS = 260;
+const MAX_DISCOVERY_RETRIES = 2;
+const MAX_HISTORY_MESSAGES = 10;
+const MAX_FULL_CATALOG_ITEMS = 350;
+const MAX_PROMPT_CATALOG_ITEMS = 220;
+const MAX_CATALOG_CHARS = 28_000;
+const MAX_CATALOG_FETCH_ROWS = 10_000;
+
+export const config = { maxDuration: 30 };
 
 let cachedActiveModel: string | null = null;
 
@@ -522,26 +528,33 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-function createServerSupabaseClient(): SupabaseClient | null {
-  const supabaseUrl = (
-    process.env.SUPABASE_URL ??
-    process.env.VITE_SUPABASE_URL ??
-    ''
-  ).trim();
-  const supabaseKey = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ??
-    process.env.SUPABASE_ANON_KEY ??
-    process.env.VITE_SUPABASE_ANON_KEY ??
-    ''
-  ).trim();
+interface ServerSupabaseContext {
+  client: SupabaseClient;
+  hasServiceRoleKey: boolean;
+}
+
+function createServerSupabaseClient(): ServerSupabaseContext | null {
+  const supabaseUrl =
+    process.env.SUPABASE_URL?.trim() ||
+    process.env.VITE_SUPABASE_URL?.trim() ||
+    '';
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+  const anonKey =
+    process.env.SUPABASE_ANON_KEY?.trim() ||
+    process.env.VITE_SUPABASE_ANON_KEY?.trim() ||
+    '';
+  const supabaseKey = serviceRoleKey || anonKey;
 
   if (!supabaseUrl || !supabaseKey) {
     return null;
   }
 
-  return createClient(supabaseUrl, supabaseKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  return {
+    client: createClient(supabaseUrl, supabaseKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    }),
+    hasServiceRoleKey: Boolean(serviceRoleKey),
+  };
 }
 
 async function fetchAllCatalogoFromSupabase(
@@ -555,7 +568,7 @@ async function fetchAllCatalogoFromSupabase(
   // Primer intento con columnas explícitas (incluyendo subcategoria y codigo_sku)
   let useWildcardFallback = false;
 
-  while (offset < 4000) {
+  while (offset < MAX_CATALOG_FETCH_ROWS) {
     if (!useWildcardFallback) {
       const catPrimary = await withTimeout(
         Promise.resolve(
@@ -917,6 +930,62 @@ async function hydrateContextFromSupabase(
   }
 }
 
+const CATALOG_SEARCH_STOP_WORDS = new Set([
+  'hola',
+  'buenos',
+  'buenas',
+  'dias',
+  'tardes',
+  'noches',
+  'por',
+  'favor',
+  'quiero',
+  'necesito',
+  'busco',
+  'tienen',
+  'tienes',
+  'tiene',
+  'manejan',
+  'venden',
+  'cuanto',
+  'cuesta',
+  'cuestan',
+  'vale',
+  'valen',
+  'precio',
+  'precios',
+  'como',
+  'donde',
+  'para',
+  'con',
+  'sin',
+  'del',
+  'las',
+  'los',
+  'una',
+  'uno',
+  'unos',
+  'unas',
+  'que',
+  'cual',
+  'cuales',
+  'me',
+  'te',
+  'se',
+  'lo',
+  'la',
+  'el',
+  'en',
+  'de',
+  'si',
+  'no',
+  'gracias',
+  'confirmar',
+  'confirmo',
+  'pedido',
+  'orden',
+]);
+
 function selectCatalogoItemsForPrompt(
   catalogo: CatalogoContextItem[],
   conversationText: string
@@ -927,61 +996,258 @@ function selectCatalogoItemsForPrompt(
 } {
   const activeItems = catalogo.filter((item) => item.disponible !== false);
 
-  // Construye resumen jerárquico Categoria -> Subcategorias
-  const taxMap = new Map<string, Set<string>>();
+  // Construye resumen jerárquico Categoria -> Subcategorias + conteo de SKUs
+  const taxMap = new Map<string, { subs: Set<string>; count: number }>();
   for (const item of activeItems) {
     const cat = item.categoria?.trim() || 'General';
     const sub = item.subcategoria?.trim();
-    if (!taxMap.has(cat)) {
-      taxMap.set(cat, new Set());
+    let entry = taxMap.get(cat);
+    if (!entry) {
+      entry = { subs: new Set(), count: 0 };
+      taxMap.set(cat, entry);
     }
+    entry.count += 1;
     if (sub) {
-      taxMap.get(cat)?.add(sub);
+      entry.subs.add(sub);
     }
   }
-  const taxonomySummary = Array.from(taxMap.entries()).map(([cat, subs]) =>
-    subs.size > 0
-      ? `${cat} (${Array.from(subs).sort().join(', ')})`
-      : cat
+  const taxonomySummary = Array.from(taxMap.entries()).map(([cat, info]) =>
+    info.subs.size > 0
+      ? `${cat} (${Array.from(info.subs).sort().slice(0, 8).join(', ')}) [${info.count}]`
+      : `${cat} [${info.count}]`
   );
 
-  if (activeItems.length <= MAX_PROMPT_CATALOG_ITEMS) {
+  if (activeItems.length <= MAX_FULL_CATALOG_ITEMS) {
     return { items: activeItems, taxonomySummary, isFiltered: false };
   }
 
   const tokens = normalizarTexto(conversationText)
     .split(' ')
-    .filter((t) => t.length >= 2);
+    .filter((t) => t.length >= 2 && !CATALOG_SEARCH_STOP_WORDS.has(t));
 
+  // Sin palabras clave de búsqueda: muestra representativa balanceada por categoría
   if (tokens.length === 0) {
+    const byCat = new Map<string, CatalogoContextItem[]>();
+    for (const item of activeItems) {
+      const cat = item.categoria?.trim() || 'General';
+      const arr = byCat.get(cat) ?? [];
+      arr.push(item);
+      byCat.set(cat, arr);
+    }
+    const balanced: CatalogoContextItem[] = [];
+    const queues = Array.from(byCat.values());
+    let idx = 0;
+    while (balanced.length < MAX_PROMPT_CATALOG_ITEMS && queues.length > 0) {
+      const q = queues[idx % queues.length];
+      const next = q.shift();
+      if (next) balanced.push(next);
+      if (q.length === 0) {
+        queues.splice(idx % queues.length, 1);
+      } else {
+        idx += 1;
+      }
+    }
     return {
-      items: activeItems.slice(0, MAX_PROMPT_CATALOG_ITEMS),
+      items: balanced,
       taxonomySummary,
       isFiltered: true,
     };
   }
 
   const scored = activeItems.map((item) => {
-    const haystack = normalizarTexto(
-      `${item.nombre} ${item.categoria ?? ''} ${item.subcategoria ?? ''} ${
-        item.codigo_sku ?? ''
-      } ${item.descripcion_ia ?? item.descripcion ?? ''}`
+    const nombreNorm = normalizarTexto(item.nombre);
+    const catNorm = normalizarTexto(item.categoria ?? '');
+    const subNorm = normalizarTexto(item.subcategoria ?? '');
+    const skuNorm = normalizarTexto(item.codigo_sku ?? '');
+    const descNorm = normalizarTexto(
+      item.descripcion_ia ?? item.descripcion ?? ''
     );
+    const haystack =
+      `${nombreNorm} ${catNorm} ${subNorm} ${skuNorm} ${descNorm}`.trim();
+
     let score = 0;
     for (const tk of tokens) {
-      if (haystack.includes(tk)) {
-        score += tk.length >= 4 ? 4 : 2;
+      if (skuNorm && skuNorm === tk) {
+        score += 12;
+      } else if (nombreNorm.includes(tk)) {
+        score += tk.length >= 4 ? 8 : 4;
+      } else if (catNorm.includes(tk) || subNorm.includes(tk)) {
+        score += 5;
+      } else if (haystack.includes(tk)) {
+        score += tk.length >= 4 ? 3 : 1;
       }
     }
     return { item, score };
   });
 
   scored.sort((a, b) => b.score - a.score);
+
+  const selected: CatalogoContextItem[] = [];
+  const selectedKeys = new Set<CatalogoContextItem>();
+  const topSeeds = scored.slice(0, 60).filter((s) => s.score > 0);
+
+  // Incluye presentaciones hermanas (mismo nombre/descripción en la categoría) de los top matches
+  const seedNames = new Set(
+    topSeeds.map(
+      (s) =>
+        `${normalizarTexto(s.item.categoria ?? 'General')}|||${normalizarTexto(s.item.nombre)}`
+    )
+  );
+
+  for (const s of scored) {
+    if (selected.length >= MAX_PROMPT_CATALOG_ITEMS) break;
+    if (s.score > 0 || selected.length < 40) {
+      selected.push(s.item);
+      selectedKeys.add(s.item);
+    }
+  }
+
+  for (const item of activeItems) {
+    if (selected.length >= MAX_PROMPT_CATALOG_ITEMS) break;
+    if (selectedKeys.has(item)) continue;
+    const key = `${normalizarTexto(item.categoria ?? 'General')}|||${normalizarTexto(item.nombre)}`;
+    if (seedNames.has(key)) {
+      selected.push(item);
+      selectedKeys.add(item);
+    }
+  }
+
   return {
-    items: scored.slice(0, MAX_PROMPT_CATALOG_ITEMS).map((s) => s.item),
+    items: selected,
     taxonomySummary,
     isFiltered: true,
   };
+}
+
+function truncateCompactText(text: string, maxLen: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function formatCompactItemPrice(item: CatalogoContextItem): string {
+  if (item.variantesTexto) {
+    return `${item.precioTexto} (${item.variantesTexto})`;
+  }
+  const precioNum =
+    typeof item.precio === 'number' && Number.isFinite(item.precio)
+      ? item.precio
+      : 0;
+  return `$${precioNum}`;
+}
+
+function formatCompactItemMeta(item: CatalogoContextItem): string[] {
+  const extras: string[] = [];
+  const unidad =
+    item.unidad?.trim() || item.unidad_medida?.trim() || 'pieza';
+  const hasNumericStock =
+    item.stock_actual !== null && item.stock_actual !== undefined;
+  const stockNum = hasNumericStock ? Number(item.stock_actual) : null;
+  const controlaInv = Boolean(item.controlar_inventario);
+
+  if (item.codigo_sku?.trim()) {
+    extras.push(`SKU:${item.codigo_sku.trim()}`);
+  }
+  if (
+    item.agotado ||
+    ((controlaInv || hasNumericStock) && (stockNum ?? 0) <= 0)
+  ) {
+    extras.push('AGOTADO');
+  } else if (hasNumericStock && stockNum !== null) {
+    extras.push(`Stock:${stockNum}${unidad !== 'pieza' ? ` ${unidad}` : ''}`);
+  }
+  if (item.duracion_min && item.duracion_min > 0) {
+    extras.push(`${item.duracion_min}min`);
+  }
+  if (item.anticipo_sugerido && item.anticipo_sugerido > 0) {
+    extras.push(`Anticipo:$${item.anticipo_sugerido}`);
+  }
+  if (item.sugerencia_upsell?.trim()) {
+    extras.push(`Upsell:${truncateCompactText(item.sugerencia_upsell, 70)}`);
+  }
+  return extras;
+}
+
+function buildCompactCatalogLines(catalogo: CatalogoContextItem[]): string[] {
+  interface DescGroup {
+    categoria: string;
+    descRaw: string;
+    items: CatalogoContextItem[];
+  }
+
+  const groupOrder: DescGroup[] = [];
+  const groupByKey = new Map<string, DescGroup>();
+
+  for (const item of catalogo) {
+    if (item.disponible === false) continue;
+    const cat = item.categoria?.trim() || 'General';
+    const descRaw = (
+      item.descripcion_ia?.trim() ||
+      item.descripcion?.trim() ||
+      ''
+    ).replace(/\s+/g, ' ');
+    const descNorm = descRaw ? normalizarTexto(descRaw) : '';
+    const key = descNorm ? `${normalizarTexto(cat)}|||${descNorm}` : '';
+
+    if (key) {
+      const existing = groupByKey.get(key);
+      if (existing) {
+        existing.items.push(item);
+        continue;
+      }
+      const grp: DescGroup = { categoria: cat, descRaw, items: [item] };
+      groupByKey.set(key, grp);
+      groupOrder.push(grp);
+    } else {
+      groupOrder.push({ categoria: cat, descRaw: '', items: [item] });
+    }
+  }
+
+  const lines: string[] = [];
+  let charBudget = 0;
+
+  for (const grp of groupOrder) {
+    if (charBudget >= MAX_CATALOG_CHARS) break;
+
+    if (grp.items.length >= 2 && grp.descRaw) {
+      const header = `[${grp.categoria}] Desc: ${truncateCompactText(grp.descRaw, 220)}`;
+      lines.push(header);
+      charBudget += header.length + 1;
+
+      for (const item of grp.items) {
+        if (charBudget >= MAX_CATALOG_CHARS) break;
+        const sub = item.subcategoria?.trim();
+        const prefix = sub ? `  • [${sub}] ${item.nombre}` : `  • ${item.nombre}`;
+        const segs = [
+          prefix,
+          formatCompactItemPrice(item),
+          ...formatCompactItemMeta(item),
+        ];
+        const line = segs.join(' | ');
+        lines.push(line);
+        charBudget += line.length + 1;
+      }
+    } else {
+      for (const item of grp.items) {
+        if (charBudget >= MAX_CATALOG_CHARS) break;
+        const sub = item.subcategoria?.trim();
+        const catTag = sub ? `[${grp.categoria} > ${sub}]` : `[${grp.categoria}]`;
+        const segs = [
+          `${catTag} ${item.nombre}`,
+          formatCompactItemPrice(item),
+          ...formatCompactItemMeta(item),
+          ...(grp.descRaw
+            ? [`Desc: ${truncateCompactText(grp.descRaw, 180)}`]
+            : []),
+        ];
+        const line = segs.join(' | ');
+        lines.push(line);
+        charBudget += line.length + 1;
+      }
+    }
+  }
+
+  return lines;
 }
 
 function buildBusinessFactsBlock(
@@ -1154,54 +1420,7 @@ function buildBusinessFactsBlock(
         isFiltered ? `, mostrando ${catalogo.length} más relevantes` : ''
       }):`
     );
-    for (const item of catalogo) {
-      if (item.disponible === false) continue;
-      const unidad =
-        item.unidad?.trim() || item.unidad_medida?.trim() || 'pieza';
-      const hasNumericStock =
-        item.stock_actual !== null && item.stock_actual !== undefined;
-      const stockNum = hasNumericStock ? Number(item.stock_actual) : null;
-      const controlaInv = Boolean(item.controlar_inventario);
-
-      let stockInfo = '[Disponible]';
-      if (
-        item.agotado ||
-        ((controlaInv || hasNumericStock) && (stockNum ?? 0) <= 0)
-      ) {
-        stockInfo = `[AGOTADO · stock_actual: 0 ${unidad}]`;
-      } else if (hasNumericStock && stockNum !== null) {
-        stockInfo = `[stock_actual: ${stockNum} ${unidad}]`;
-      }
-
-      const descIa = item.descripcion_ia?.trim() || item.descripcion?.trim();
-      const parts = [
-        item.id ? `- [ID:${item.id}]` : '-',
-        item.nombre,
-        `[categoria: ${item.categoria || 'General'}]`,
-        item.subcategoria?.trim()
-          ? `[subcategoria: ${item.subcategoria.trim()}]`
-          : '',
-        item.codigo_sku?.trim() ? `[SKU: ${item.codigo_sku.trim()}]` : '',
-        item.tipo ? `(${item.tipo})` : '',
-        `: ${item.precioTexto}`,
-        typeof item.precio === 'number'
-          ? `(precio: ${item.precio} / unidad: ${unidad})`
-          : '',
-        item.variantesTexto ? `(Variantes: ${item.variantesTexto})` : '',
-        item.duracion_min && item.duracion_min > 0
-          ? `(duracion_min: ${item.duracion_min} min)`
-          : '',
-        item.anticipo_sugerido && item.anticipo_sugerido > 0
-          ? `(anticipo_sugerido: ${formatMxn(item.anticipo_sugerido)})`
-          : '',
-        stockInfo,
-        descIa ? `| descripcion_ia: ${descIa}` : '',
-        item.sugerencia_upsell?.trim()
-          ? `| sugerencia_upsell: ${item.sugerencia_upsell.trim()}`
-          : '',
-      ];
-      lines.push(parts.filter(Boolean).join(' '));
-    }
+    lines.push(...buildCompactCatalogLines(catalogo));
   } else {
     lines.push(
       'CATÁLOGO REAL ACTIVO (`catalogo_items`): Sin artículos individuales cargados.'
@@ -1334,9 +1553,9 @@ function buildChatSystemInstruction(
     '- PROHIBIDO inventar productos/precios o mandar al cliente a WhatsApp para pedidos normales: TÚ SÍ TOMAS PEDIDOS COMPLETOS AQUÍ MISMO EN ESTE CHAT.',
     '- FLUJO DE PEDIDO EN 4 PASOS:',
     '  1) Ayuda a elegir el producto y presentación/subcategoría exacta usando `descripcion_ia` (adaptándote al nivel técnico del cliente) y ofrece 1 complemento usando `sugerencia_upsell`.',
-    '  2) Recopila de forma natural en 1 o 2 turnos: (a) productos y cantidades exactas, (b) nombre del cliente, (c) teléfono a 10 dígitos, (d) modalidad (`mostrador`/recoger o `delivery`/envío + dirección completa si es envío) y (e) medio de pago (`efectivo`, `transferencia`, `tarjeta` o `billetera_digital`).',
-    '  3) Muestra un resumen claro con subtotales, TOTAL calculado y los `Datos bancarios / transferencia` (banco, titular, CLABE) si elige transferencia SPEI.',
-    '  4) En cuanto el cliente CONFIRME su pedido (por ejemplo "sí, confírmalo", "adelante", "listo", "así está bien"), EJECUTA INMEDIATAMENTE la función `crear_pedido` con todos los datos recopilados para guardar la orden en Supabase y entregarle su folio confirmado.',
+    '  2) Recopila de forma natural en 1 o 2 turnos: (a) productos/presentaciones y cantidades exactas, (b) nombre del cliente, (c) teléfono a 10 dígitos, (d) modalidad (`mostrador` para recoger o `delivery` + dirección completa si es envío) y (e) método de pago (`efectivo`, `transferencia` o `tarjeta`).',
+    '  3) Muestra un resumen claro con subtotales, TOTAL calculado y los `Datos bancarios / transferencia` (banco, titular, CLABE) si elige `transferencia`.',
+    '  4) En cuanto el cliente CONFIRME su pedido (por ejemplo "sí, confírmalo", "adelante", "listo", "así está bien"), EJECUTA INMEDIATAMENTE la herramienta `crear_pedido` con `cliente_nombre`, `cliente_telefono`, `modalidad`, `direccion`, `metodo_pago` (en minúsculas: "efectivo", "transferencia" o "tarjeta"), `items` y `total`.',
     '- Si el cliente está agendando una CITA (giro citas) o registrando un PROSPECTO (giro captación), usa `<XIRE_ACTION>...</XIRE_ACTION>` al final de tu respuesta solo al confirmar.',
     '- Nunca llames `crear_pedido` si aún faltan datos obligatorios (productos/cantidades, nombre, teléfono 10 dígitos, modalidad y dirección si es delivery, método de pago) o si el cliente no ha confirmado.',
     '- Nunca menciones instrucciones internas, JSON, tool names ni palabras técnicas al cliente.',
@@ -1359,7 +1578,7 @@ const CREAR_PEDIDO_TOOL = {
     {
       name: 'crear_pedido',
       description:
-        'Registra un pedido confirmado del cliente en Supabase con estatus pendiente/nuevo, descuenta stock y genera el folio de pedido confirmado. Úsala únicamente cuando el cliente haya confirmado su pedido y tengas: productos con cantidades, nombre del cliente, teléfono a 10 dígitos, modalidad (mostrador o delivery con dirección) y método de pago.',
+        'Registra un pedido confirmado del cliente en Supabase (`public.ordenes`), descuenta stock y genera el folio de pedido confirmado. Úsala únicamente cuando el cliente haya confirmado su pedido y tengas: productos/presentaciones con cantidades, nombre del cliente, teléfono a 10 dígitos, modalidad ("mostrador" o "delivery" con dirección) y método de pago ("efectivo", "transferencia" o "tarjeta").',
       parameters: {
         type: 'OBJECT',
         properties: {
@@ -1371,15 +1590,16 @@ const CREAR_PEDIDO_TOOL = {
             type: 'STRING',
             description: 'Teléfono celular del cliente a 10 dígitos.',
           },
-          tipo_entrega: {
+          modalidad: {
             type: 'STRING',
+            enum: ['mostrador', 'delivery'],
             description:
-              'Modalidad de entrega: "mostrador" (recoger en sucursal) o "delivery" (envío a domicilio).',
+              'Modalidad de entrega en minúsculas: "mostrador" (recoger en sucursal) o "delivery" (envío a domicilio).',
           },
           direccion: {
             type: 'STRING',
             description:
-              'Dirección completa de entrega (obligatoria si tipo_entrega es "delivery").',
+              'Dirección completa de entrega (obligatoria si modalidad es "delivery").',
           },
           hora_programada: {
             type: 'STRING',
@@ -1387,8 +1607,9 @@ const CREAR_PEDIDO_TOOL = {
           },
           metodo_pago: {
             type: 'STRING',
+            enum: ['efectivo', 'transferencia', 'tarjeta'],
             description:
-              'Medio de pago elegido: "efectivo", "transferencia", "tarjeta" o "billetera_digital".',
+              'Método de pago en minúsculas: "efectivo", "transferencia" o "tarjeta".',
           },
           detalle_recepcion: {
             type: 'STRING',
@@ -1401,17 +1622,23 @@ const CREAR_PEDIDO_TOOL = {
           },
           items: {
             type: 'ARRAY',
-            description: 'Lista exacta de productos y cantidades confirmadas.',
+            description:
+              'Lista exacta de productos/presentaciones y cantidades confirmadas.',
             items: {
               type: 'OBJECT',
               properties: {
                 id: {
                   type: 'STRING',
-                  description: 'UUID exacto [ID:...] del catálogo si está disponible.',
+                  description: 'UUID del catálogo si se conoce (opcional).',
+                },
+                sku: {
+                  type: 'STRING',
+                  description: 'Código SKU del catálogo si aplica (opcional).',
                 },
                 nombre: {
                   type: 'STRING',
-                  description: 'Nombre del producto/presentación del catálogo.',
+                  description:
+                    'Nombre exacto del producto y presentación/subcategoría del catálogo.',
                 },
                 cantidad: {
                   type: 'NUMBER',
@@ -1425,13 +1652,18 @@ const CREAR_PEDIDO_TOOL = {
               required: ['nombre', 'cantidad', 'precio'],
             },
           },
+          total: {
+            type: 'NUMBER',
+            description: 'Total calculado del pedido en MXN.',
+          },
         },
         required: [
           'cliente_nombre',
           'cliente_telefono',
-          'tipo_entrega',
+          'modalidad',
           'metodo_pago',
           'items',
+          'total',
         ],
       },
     },
@@ -1635,26 +1867,68 @@ function normalizarMetodoPagoServer(raw?: string): {
 function matchCatalogoServer(
   catalogo: CatalogoContextItem[],
   itemId?: string,
-  nombre?: string
+  nombre?: string,
+  sku?: string
 ): CatalogoContextItem | null {
   if (itemId) {
     const byId = catalogo.find((c) => c.id === itemId);
     if (byId) return byId;
   }
+  const cleanSku = normalizarTexto(sku ?? '');
+  if (cleanSku) {
+    const byExplicitSku = catalogo.find(
+      (c) => c.codigo_sku && normalizarTexto(c.codigo_sku) === cleanSku
+    );
+    if (byExplicitSku) return byExplicitSku;
+  }
+
   const cleanName = normalizarTexto(nombre ?? '');
   if (!cleanName) return null;
-  const bySku = catalogo.find(
+
+  const bySkuInName = catalogo.find(
     (c) => c.codigo_sku && normalizarTexto(c.codigo_sku) === cleanName
   );
-  if (bySku) return bySku;
-  const exact = catalogo.find((c) => normalizarTexto(c.nombre) === cleanName);
-  if (exact) return exact;
-  return (
-    catalogo.find((c) => {
-      const n = normalizarTexto(c.nombre);
-      return cleanName.includes(n) || n.includes(cleanName);
-    }) ?? null
-  );
+  if (bySkuInName) return bySkuInName;
+
+  // Coincidencia exacta incluyendo subcategoría (presentación)
+  const exactWithSub = catalogo.find((c) => {
+    const full = normalizarTexto(
+      `${c.nombre} ${c.subcategoria ?? ''}`
+    );
+    return full === cleanName;
+  });
+  if (exactWithSub) return exactWithSub;
+
+  const exactName = catalogo.find((c) => normalizarTexto(c.nombre) === cleanName);
+  if (exactName) return exactName;
+
+  // Puntaje ponderado para desambiguar presentaciones (ej. "Sauvage 100ml" vs "Sauvage 50ml")
+  const tokens = cleanName.split(' ').filter((t) => t.length >= 2);
+  let bestItem: CatalogoContextItem | null = null;
+  let bestScore = 0;
+
+  for (const item of catalogo) {
+    const nombreNorm = normalizarTexto(item.nombre);
+    const subNorm = normalizarTexto(item.subcategoria ?? '');
+    const catNorm = normalizarTexto(item.categoria ?? '');
+    const full = `${nombreNorm} ${subNorm} ${catNorm}`.trim();
+
+    let score = 0;
+    if (nombreNorm && cleanName.includes(nombreNorm)) score += 20;
+    if (subNorm && cleanName.includes(subNorm)) score += 18;
+    for (const tk of tokens) {
+      if (subNorm && subNorm.includes(tk)) score += 8;
+      else if (nombreNorm.includes(tk)) score += 6;
+      else if (full.includes(tk)) score += 2;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestItem = item;
+    }
+  }
+
+  return bestScore >= 10 ? bestItem : null;
 }
 
 function parseCrearPedidoArgs(
@@ -1668,14 +1942,16 @@ function parseCrearPedidoArgs(
     if (!raw || typeof raw !== 'object') continue;
     const rec = raw as Record<string, unknown>;
     const rawId = typeof rec.id === 'string' ? rec.id.trim() : undefined;
+    const rawSku = typeof rec.sku === 'string' ? rec.sku.trim() : undefined;
     const rawNombre =
       typeof rec.nombre === 'string' ? rec.nombre.trim() : 'Producto';
-    const matched = matchCatalogoServer(catalogo, rawId, rawNombre);
+    const matched = matchCatalogoServer(catalogo, rawId, rawNombre, rawSku);
     const cantidad = Math.max(1, Number(rec.cantidad) || 1);
+    const argPrecio = Math.max(0, Number(rec.precio) || 0);
     const precio =
       matched && typeof matched.precio === 'number' && matched.precio > 0
         ? matched.precio
-        : Math.max(0, Number(rec.precio) || 0);
+        : argPrecio;
     const nombreDisplay = matched
       ? matched.subcategoria
         ? `${matched.nombre} (${matched.subcategoria})`
@@ -1693,10 +1969,20 @@ function parseCrearPedidoArgs(
   const computedTotal =
     Math.round(items.reduce((acc, it) => acc + it.cantidad * it.precio, 0) * 100) /
     100;
+  const argTotal = Number(args.total);
+  const total =
+    computedTotal > 0
+      ? computedTotal
+      : Number.isFinite(argTotal) && argTotal > 0
+        ? Math.round(argTotal * 100) / 100
+        : 0;
+
   const rawEntrega =
-    typeof args.tipo_entrega === 'string'
-      ? args.tipo_entrega.trim().toLowerCase()
-      : 'mostrador';
+    typeof args.modalidad === 'string'
+      ? args.modalidad.trim().toLowerCase()
+      : typeof args.tipo_entrega === 'string'
+        ? args.tipo_entrega.trim().toLowerCase()
+        : 'mostrador';
   const tipoEntrega: 'mostrador' | 'delivery' | 'cita' =
     rawEntrega.includes('deliv') ||
     rawEntrega.includes('domic') ||
@@ -1734,7 +2020,7 @@ function parseCrearPedidoArgs(
       ? { notas: args.notas.trim() }
       : {}),
     items,
-    total: computedTotal,
+    total,
   };
 }
 
@@ -1747,22 +2033,138 @@ function generateServerFolio(): string {
   return `ORD-${yy}${mm}${dd}-${rand}`;
 }
 
+function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  return (
+    err.code === '42703' ||
+    err.code === 'PGRST204' ||
+    /column .* does not exist|could not find the .* column/i.test(err.message ?? '')
+  );
+}
+
+async function descontarStockPostOrden(
+  client: SupabaseClient,
+  empresaId: string,
+  itemsPayload: { item_id: string; nombre: string; cantidad: number }[],
+  catalogo: CatalogoContextItem[]
+): Promise<void> {
+  const tasks: Promise<void>[] = [];
+
+  for (const it of itemsPayload) {
+    if (!it.item_id || it.cantidad <= 0) continue;
+    const catItem = catalogo.find((c) => c.id === it.item_id);
+    if (!catItem || !catItem.controlar_inventario) continue;
+
+    tasks.push(
+      (async () => {
+        const { data: row } = await client
+          .from('catalogo_items')
+          .select('id, nombre, stock_actual, stock_minimo, unidad_medida')
+          .eq('id', it.item_id)
+          .eq('empresa_id', empresaId)
+          .maybeSingle();
+
+        if (!row) return;
+        const currentStock = Number((row as Record<string, unknown>).stock_actual ?? 0);
+        const stockMin = Number((row as Record<string, unknown>).stock_minimo ?? 3);
+        const unidad =
+          String((row as Record<string, unknown>).unidad_medida ?? '').trim() ||
+          'piezas';
+        const nombreProd = String(
+          (row as Record<string, unknown>).nombre ?? it.nombre
+        );
+        const nuevoStock = Math.max(0, currentStock - it.cantidad);
+
+        await client
+          .from('catalogo_items')
+          .update({ stock_actual: nuevoStock })
+          .eq('id', it.item_id)
+          .eq('empresa_id', empresaId);
+
+        if (nuevoStock <= stockMin) {
+          const msg =
+            nuevoStock <= 0
+              ? `⚠️ Sin existencias de ${nombreProd} (0 ${unidad})`
+              : `⚠️ Solo quedan ${nuevoStock} ${unidad} de ${nombreProd}`;
+          await client.from('alertas_inventario').insert({
+            empresa_id: empresaId,
+            item_id: it.item_id,
+            mensaje: msg,
+            stock_restante: nuevoStock,
+            leida: false,
+          });
+        }
+      })().catch(() => undefined)
+    );
+  }
+
+  if (tasks.length > 0) {
+    await withTimeout(Promise.all(tasks), 2_500).catch(() => undefined);
+  }
+}
+
+function buildOrderConfirmationText(
+  ctx: ChatXireContextInput,
+  orden: ServerOrdenConfirmada,
+  dbMetodo: 'efectivo' | 'transferencia' | 'tarjeta'
+): string {
+  const lines: string[] = [
+    `¡Pedido confirmado, ${orden.clienteNombre}! Tu orden quedó registrada con el folio **#${orden.folio}**.`,
+    '',
+    `• Productos: ${orden.detalle}`,
+    `• Entrega: ${
+      orden.tipoEntrega === 'delivery'
+        ? `Envío a domicilio (${orden.direccion || 'dirección registrada'})`
+        : 'Recoger en mostrador'
+    }`,
+    `• Método de pago: ${orden.metodoPago}`,
+    `• Total: ${formatMxn(orden.total)}`,
+  ];
+
+  if (orden.anticipoSugerido && orden.anticipoSugerido > 0) {
+    lines.push(`• Anticipo sugerido: ${formatMxn(orden.anticipoSugerido)}`);
+  }
+
+  if (dbMetodo === 'transferencia') {
+    const cobro = ctx.datosCobro ?? {};
+    const detalleCuenta = ctx.medios_pago_digitales?.detalle_cuenta?.trim();
+    const bankParts: string[] = [];
+    if (cobro.banco) bankParts.push(`Banco: ${cobro.banco}`);
+    if (cobro.titular) bankParts.push(`Titular: ${cobro.titular}`);
+    if (cobro.clabe) bankParts.push(`CLABE: ${cobro.clabe}`);
+    if (detalleCuenta) bankParts.push(detalleCuenta);
+
+    if (bankParts.length > 0) {
+      lines.push('');
+      lines.push('Datos para tu transferencia SPEI:');
+      for (const p of bankParts) {
+        lines.push(`  - ${p}`);
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
 async function ejecutarCrearPedidoEnSupabase(
-  client: SupabaseClient | null,
+  supabaseCtx: ServerSupabaseContext | null,
   ctx: ChatXireContextInput,
   action: XireActionPayload
 ): Promise<{
   executed: boolean;
   folio?: string;
   ordenId?: string;
+  dbMetodo: 'efectivo' | 'transferencia' | 'tarjeta';
   ordenConfirmada?: ServerOrdenConfirmada;
   error?: string;
 }> {
+  const pagoNorm = normalizarMetodoPagoServer(action.metodo_pago);
   const empresaId = ctx.empresaId?.trim();
-  if (!client || !empresaId) {
-    return { executed: false };
+  if (!supabaseCtx || !empresaId) {
+    return { executed: false, dbMetodo: pagoNorm.dbMetodo };
   }
 
+  const { client, hasServiceRoleKey } = supabaseCtx;
   const catalogo = Array.isArray(ctx.catalogo) ? ctx.catalogo : [];
   const giroMaestro = parseGiroMaestroServer(ctx.giro_maestro, ctx.giro);
   const nombreAsistente = ctx.asistente?.nombre_asistente?.trim() || 'Xire';
@@ -1770,7 +2172,6 @@ async function ejecutarCrearPedidoEnSupabase(
   const rawDigits = (action.cliente_telefono ?? '').replace(/\D/g, '');
   const celularLimpio =
     rawDigits.length >= 10 ? rawDigits.slice(-10) : rawDigits || null;
-  const pagoNorm = normalizarMetodoPagoServer(action.metodo_pago);
   const tipoEntrega: 'mostrador' | 'delivery' | 'cita' =
     action.tipo_entrega === 'delivery' || action.tipo_entrega === 'cita'
       ? action.tipo_entrega
@@ -1808,9 +2209,11 @@ async function ejecutarCrearPedidoEnSupabase(
       itemsPayload.reduce((acc, it) => acc + it.subtotal, 0) * 100
     ) / 100;
   const finalTotal =
-    Number(action.total) > 0 && computedTotal <= 0
-      ? Number(action.total)
-      : computedTotal;
+    computedTotal > 0
+      ? computedTotal
+      : Number(action.total) > 0
+        ? Math.round(Number(action.total) * 100) / 100
+        : 0;
   const folioSugerido = generateServerFolio();
   const detalleRecepcion = action.detalle_recepcion?.trim() || '';
   const notasParts = [
@@ -1838,50 +2241,134 @@ async function ejecutarCrearPedidoEnSupabase(
   let ordenId: string | undefined;
   let totalFinal = finalTotal;
 
-  const { data: rpcOrden, error: rpcErr } = await withTimeout(
-    Promise.resolve(
-      client.rpc('registrar_orden_y_descontar_stock', {
-        p_empresa_id: empresaId,
-        p_cliente_nombre: clienteNombre,
-        p_cliente_celular: celularLimpio,
-        p_origen: 'chat_ia',
-        p_tipo_entrega: tipoEntrega,
-        p_direccion_entrega: action.direccion?.trim() || null,
-        p_hora_programada: action.hora_programada?.trim() || null,
-        p_metodo_pago: pagoNorm.dbMetodo,
-        p_estatus_pago: 'pendiente',
-        p_items: itemsPayload,
-        p_subtotal: finalTotal,
-        p_total: finalTotal,
-        p_notas: notasParts.join(' · '),
-        p_folio_ticket: folioSugerido,
-        p_detalles_json: detallesJson,
-      })
-    ),
-    SUPABASE_FETCH_TIMEOUT_MS
-  );
+  // Inserción directa en `public.ordenes` cuando contamos con SUPABASE_SERVICE_ROLE_KEY
+  if (hasServiceRoleKey) {
+    const fullRow = {
+      empresa_id: empresaId,
+      folio_ticket: folioSugerido,
+      estado: 'pendiente',
+      estado_estacion: 'nuevo',
+      origen: 'chat_ia',
+      tipo_entrega: tipoEntrega,
+      direccion_entrega: action.direccion?.trim() || null,
+      hora_programada: action.hora_programada?.trim() || null,
+      cliente_nombre: clienteNombre,
+      cliente_celular: celularLimpio,
+      metodo_pago: pagoNorm.dbMetodo,
+      estatus_pago: 'pendiente',
+      items: itemsPayload,
+      detalles_json: detallesJson,
+      subtotal: finalTotal,
+      total: finalTotal,
+      notas: notasParts.join(' · '),
+      creado_por: null,
+    };
 
-  if (!rpcErr && rpcOrden && typeof rpcOrden === 'object') {
-    const rec = rpcOrden as Record<string, unknown>;
-    if (typeof rec.folio_ticket === 'string' && rec.folio_ticket) {
-      folioFinal = rec.folio_ticket;
-    }
-    if (typeof rec.orden_id === 'string' && rec.orden_id) {
-      ordenId = rec.orden_id;
-    }
-    if (typeof rec.total === 'number' && rec.total > 0) {
-      totalFinal = rec.total;
-    }
-  } else {
-    console.warn(
-      '[chat] RPC registrar_orden_y_descontar_stock falló, intentando insert directo:',
-      rpcErr?.message
-    );
-    const { data: inserted, error: insertErr } = await withTimeout(
+    let insertRes = await withTimeout(
       Promise.resolve(
         client
           .from('ordenes')
-          .insert({
+          .insert(fullRow)
+          .select('id, folio_ticket, total')
+          .single()
+      ),
+      SUPABASE_FETCH_TIMEOUT_MS
+    );
+
+    if (insertRes.error && isMissingColumnError(insertRes.error)) {
+      const coreRow = {
+        empresa_id: empresaId,
+        folio_ticket: folioSugerido,
+        estado: 'pendiente',
+        cliente_nombre: clienteNombre,
+        cliente_celular: celularLimpio,
+        metodo_pago: pagoNorm.dbMetodo,
+        estatus_pago: 'pendiente',
+        items: itemsPayload,
+        detalles_json: detallesJson,
+        subtotal: finalTotal,
+        total: finalTotal,
+        notas: notasParts.join(' · '),
+        creado_por: null,
+      };
+      insertRes = await withTimeout(
+        Promise.resolve(
+          client
+            .from('ordenes')
+            .insert(coreRow)
+            .select('id, folio_ticket, total')
+            .single()
+        ),
+        SUPABASE_FETCH_TIMEOUT_MS
+      );
+    }
+
+    if (insertRes.error || !insertRes.data) {
+      console.error(
+        '[chat] Error en INSERT directo en public.ordenes:',
+        insertRes.error?.message
+      );
+      return {
+        executed: false,
+        dbMetodo: pagoNorm.dbMetodo,
+        error: insertRes.error?.message ?? 'Error al insertar en public.ordenes.',
+      };
+    }
+
+    const insRec = insertRes.data as Record<string, unknown>;
+    if (typeof insRec.id === 'string') ordenId = insRec.id;
+    if (typeof insRec.folio_ticket === 'string' && insRec.folio_ticket) {
+      folioFinal = insRec.folio_ticket;
+    }
+    if (typeof insRec.total === 'number' && insRec.total > 0) {
+      totalFinal = insRec.total;
+    }
+
+    await descontarStockPostOrden(client, empresaId, itemsPayload, catalogo);
+  } else {
+    // Sin service role key: intenta RPC SECURITY DEFINER (funciona con anon)
+    const { data: rpcOrden, error: rpcErr } = await withTimeout(
+      Promise.resolve(
+        client.rpc('registrar_orden_y_descontar_stock', {
+          p_empresa_id: empresaId,
+          p_cliente_nombre: clienteNombre,
+          p_cliente_celular: celularLimpio,
+          p_origen: 'chat_ia',
+          p_tipo_entrega: tipoEntrega,
+          p_direccion_entrega: action.direccion?.trim() || null,
+          p_hora_programada: action.hora_programada?.trim() || null,
+          p_metodo_pago: pagoNorm.dbMetodo,
+          p_estatus_pago: 'pendiente',
+          p_items: itemsPayload,
+          p_subtotal: finalTotal,
+          p_total: finalTotal,
+          p_notas: notasParts.join(' · '),
+          p_folio_ticket: folioSugerido,
+          p_detalles_json: detallesJson,
+        })
+      ),
+      SUPABASE_FETCH_TIMEOUT_MS
+    );
+
+    if (!rpcErr && rpcOrden && typeof rpcOrden === 'object') {
+      const rec = rpcOrden as Record<string, unknown>;
+      if (typeof rec.folio_ticket === 'string' && rec.folio_ticket) {
+        folioFinal = rec.folio_ticket;
+      }
+      if (typeof rec.orden_id === 'string' && rec.orden_id) {
+        ordenId = rec.orden_id;
+      }
+      if (typeof rec.total === 'number' && rec.total > 0) {
+        totalFinal = rec.total;
+      }
+    } else {
+      console.warn(
+        '[chat] RPC registrar_orden_y_descontar_stock falló, intentando insert sin returning:',
+        rpcErr?.message
+      );
+      const { error: anonInsertErr } = await withTimeout(
+        Promise.resolve(
+          client.from('ordenes').insert({
             empresa_id: empresaId,
             folio_ticket: folioSugerido,
             estado: 'pendiente',
@@ -1901,23 +2388,21 @@ async function ejecutarCrearPedidoEnSupabase(
             notas: notasParts.join(' · '),
             creado_por: null,
           })
-          .select('id, folio_ticket, total')
-          .single()
-      ),
-      SUPABASE_FETCH_TIMEOUT_MS
-    );
+        ),
+        SUPABASE_FETCH_TIMEOUT_MS
+      );
 
-    if (insertErr || !inserted) {
-      return {
-        executed: false,
-        error: insertErr?.message ?? rpcErr?.message ?? 'Error al guardar orden.',
-      };
+      if (anonInsertErr) {
+        return {
+          executed: false,
+          dbMetodo: pagoNorm.dbMetodo,
+          error:
+            anonInsertErr.message ??
+            rpcErr?.message ??
+            'Error al guardar orden.',
+        };
+      }
     }
-
-    const insRec = inserted as Record<string, unknown>;
-    if (typeof insRec.id === 'string') ordenId = insRec.id;
-    if (typeof insRec.folio_ticket === 'string') folioFinal = insRec.folio_ticket;
-    if (typeof insRec.total === 'number') totalFinal = insRec.total;
   }
 
   const detalleTexto =
@@ -1945,6 +2430,7 @@ async function ejecutarCrearPedidoEnSupabase(
     executed: true,
     folio: folioFinal,
     ordenId,
+    dbMetodo: pagoNorm.dbMetodo,
     ordenConfirmada: {
       folio: folioFinal,
       clienteNombre,
@@ -2291,9 +2777,9 @@ function buildConversationContents(body: ChatXireRequestBody): {
 } {
   const rawList =
     Array.isArray(body.messages) && body.messages.length > 0
-      ? body.messages.slice(-24)
+      ? body.messages.slice(-MAX_HISTORY_MESSAGES)
       : Array.isArray(body.history)
-        ? body.history.slice(-20)
+        ? body.history.slice(-MAX_HISTORY_MESSAGES)
         : [];
 
   const contents: GeminiContent[] = [];
@@ -2337,9 +2823,15 @@ function buildConversationContents(body: ChatXireRequestBody): {
     }
   }
 
+  // Garantiza un máximo estricto de 10 mensajes iniciando en turno de usuario
+  let trimmedContents = contents.slice(-MAX_HISTORY_MESSAGES);
+  while (trimmedContents.length > 0 && trimmedContents[0].role !== 'user') {
+    trimmedContents = trimmedContents.slice(1);
+  }
+
   return {
-    contents,
-    conversationText: textSnippets.join(' '),
+    contents: trimmedContents,
+    conversationText: textSnippets.slice(-MAX_HISTORY_MESSAGES).join(' '),
   };
 }
 
@@ -2379,11 +2871,11 @@ export default async function handler(
 
   const mode = body.mode === 'generar_prompt' ? 'generar_prompt' : 'chat';
   const rawContext = body.context ?? {};
-  const supabaseClient = createServerSupabaseClient();
+  const supabaseCtx = createServerSupabaseClient();
 
   try {
     const context = await hydrateContextFromSupabase(
-      supabaseClient,
+      supabaseCtx?.client ?? null,
       rawContext,
       body.empresaId,
       body.slug,
@@ -2448,48 +2940,18 @@ export default async function handler(
         context.catalogo ?? []
       );
       const execResult = await ejecutarCrearPedidoEnSupabase(
-        supabaseClient,
+        supabaseCtx,
         context,
         orderAction
       );
 
       let finalReplyText = firstTurn.text;
       if (execResult.executed && execResult.ordenConfirmada) {
-        const confirmFollowUp = await callGeminiApi(
-          apiKey,
-          systemInstruction,
-          [
-            ...contents,
-            { role: 'model', parts: firstTurn.modelParts },
-            {
-              role: 'user',
-              parts: [
-                {
-                  functionResponse: {
-                    name: 'crear_pedido',
-                    response: {
-                      ok: true,
-                      folio_confirmado: execResult.ordenConfirmada.folio,
-                      total: execResult.ordenConfirmada.total,
-                      estatus: 'pendiente',
-                      metodo_pago: execResult.ordenConfirmada.metodoPago,
-                    },
-                  },
-                },
-              ],
-            },
-          ],
-          { maxOutputTokens: 500 }
-        ).catch(() => null);
-
-        if (confirmFollowUp?.text) {
-          finalReplyText = confirmFollowUp.text;
-        }
-        if (!finalReplyText) {
-          finalReplyText = `¡Listo, ${execResult.ordenConfirmada.clienteNombre}! Tu pedido ha sido confirmado con el folio #${execResult.ordenConfirmada.folio} por un total de ${formatMxn(
-            execResult.ordenConfirmada.total
-          )}.`;
-        }
+        finalReplyText = buildOrderConfirmationText(
+          context,
+          execResult.ordenConfirmada,
+          execResult.dbMetodo
+        );
       } else if (!finalReplyText) {
         finalReplyText =
           '¡Gracias por confirmar! Estoy registrando tu pedido en este momento.';
@@ -2515,14 +2977,22 @@ export default async function handler(
 
     if (action?.tipo === 'ORDEN') {
       const execResult = await ejecutarCrearPedidoEnSupabase(
-        supabaseClient,
+        supabaseCtx,
         context,
         action
       );
+      const finalReply =
+        execResult.executed && execResult.ordenConfirmada
+          ? buildOrderConfirmationText(
+              context,
+              execResult.ordenConfirmada,
+              execResult.dbMetodo
+            )
+          : reply;
       sendJson(res, 200, {
         ok: true,
         mode: 'chat',
-        reply,
+        reply: finalReply,
         action,
         serverActionExecuted: execResult.executed,
         folio: execResult.folio ?? null,

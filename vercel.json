@@ -1,9 +1,9 @@
 {
   "functions": {
-    "api/chat.ts": {
+    "api/chat.*": {
       "maxDuration": 30
     },
-    "api/chat-xire.ts": {
+    "api/chat-xire.*": {
       "maxDuration": 30
     }
   },

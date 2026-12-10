@@ -790,8 +790,9 @@ function buildHorariosReply(ctx: AsistenteContext): AsistenteReply {
 function buildEnviosReply(ctx: AsistenteContext): AsistenteReply {
   const { tiene_envio, detalles_envio, tono } =
     ctx.identidad.entrenamiento_asistente;
+  const enviosActivos = Boolean(tiene_envio || ctx.modulosActivos?.delivery_envios);
 
-  if (tiene_envio) {
+  if (enviosActivos) {
     const detalle = detalles_envio
       ? `\n\n🚚 ${detalles_envio}`
       : '\n\nContáctanos por WhatsApp para confirmar tu zona de cobertura, costo y tiempo estimado de entrega.';
@@ -1556,8 +1557,7 @@ export function buildChatXireContextPayload(params: {
               .join(' · ')
           : undefined,
         descripcion: item.descripcion?.trim() || undefined,
-        descripcion_ia:
-          item.descripcion_ia?.trim() || item.descripcion?.trim() || undefined,
+        descripcion_ia: item.descripcion_ia?.trim() || undefined,
         sugerencia_upsell: item.sugerencia_upsell?.trim() || undefined,
         unidad,
         unidad_medida: unidad,

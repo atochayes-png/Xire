@@ -38,6 +38,7 @@ import {
   buildChatXireContextPayload,
   buildSaludoInicialAsistente,
   detectarAdjuntosAsistente,
+  generarRespuestaAsistente,
   getQuickChipsForGiro,
   normalizarTextoAsistente,
   type AsistenteChipId,
@@ -104,6 +105,14 @@ interface ChatMessage {
   reply?: AsistenteReply;
   adjunto?: DocumentoProspecto;
 }
+
+const STATIC_INFO_CHIP_IDS = new Set<AsistenteChipId>([
+  'horarios',
+  'ubicacion',
+  'pagos',
+  'envios',
+]);
+const CHAT_FETCH_TIMEOUT_MS = 25_000;
 
 function buildDownloadHref(
   url: string,
@@ -199,7 +208,7 @@ async function uploadPublicChatAttachment(
   const ext = isPdf
     ? 'pdf'
     : file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') ||
-      'jpg';
+    'jpg';
   const safeBase = file.name
     .replace(/\.[^/.]+$/, '')
     .toLowerCase()
@@ -914,11 +923,10 @@ export function AsistenteChatWidget({
 
     const waMsg = `Hola, soy ${clienteNombre}. Confirmo mi folio #${folioFinal}: ${detalleTexto} (${formatearMonedaMXN(
       totalFinal
-    )}), modalidad ${entregaLabel}${horaSuffix}, pago ${metodoLabel}${
-      anticipoSugeridoTotal > 0
+    )}), modalidad ${entregaLabel}${horaSuffix}, pago ${metodoLabel}${anticipoSugeridoTotal > 0
         ? `, anticipo sugerido ${formatearMonedaMXN(anticipoSugeridoTotal)}`
         : ''
-    }.`;
+      }.`;
 
     if (onCatalogRefresh) {
       void onCatalogRefresh();
@@ -978,7 +986,6 @@ export function AsistenteChatWidget({
     ];
 
     setMessages((prev) => [...prev, userMsg]);
-    setIsTyping(true);
 
     const ctx: AsistenteContext = {
       empresaNombre,
@@ -992,10 +999,31 @@ export function AsistenteChatWidget({
       catalogo,
     };
 
+    // Respuesta instantánea para botones rápidos de información estática de la empresa
+    if (!adjunto && chipId && STATIC_INFO_CHIP_IDS.has(chipId)) {
+      const instantReply = generarRespuestaAsistente(clean, ctx, chipId);
+      const replyNow = Date.now();
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${replyNow}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'assistant',
+          text: instantReply.text,
+          reply: instantReply,
+        },
+      ]);
+      return;
+    }
+
+    setIsTyping(true);
+
     let reply: AsistenteReply | null = null;
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 28_000);
+    const timeoutId = window.setTimeout(
+      () => controller.abort(),
+      CHAT_FETCH_TIMEOUT_MS
+    );
 
     try {
       const response = await fetch('/api/chat', {
@@ -1029,18 +1057,17 @@ export function AsistenteChatWidget({
       });
 
       const rawText = await response.text();
-      interface ChatApiResponse {
+      let data: {
         ok?: boolean;
         reply?: string;
         action?: XireActionPayload | null;
         serverActionExecuted?: boolean;
         ordenConfirmada?: AsistenteOrdenConfirmada | null;
         error?: string;
-      }
-      let data: ChatApiResponse | null = null;
+      } | null = null;
 
       try {
-        data = JSON.parse(rawText) as ChatApiResponse;
+        data = JSON.parse(rawText) as typeof data;
       } catch {
         data = null;
       }
@@ -1057,7 +1084,21 @@ export function AsistenteChatWidget({
         let actionResult: Partial<AsistenteReply> = {};
 
         if (data.serverActionExecuted && data.ordenConfirmada) {
-          actionResult = { ordenConfirmada: data.ordenConfirmada };
+          const esTransferencia =
+            normalizarTextoAsistente(data.ordenConfirmada.metodoPago).includes(
+              'transfer'
+            ) ||
+            normalizarTextoAsistente(data.action?.metodo_pago ?? '').includes(
+              'transfer'
+            );
+          const hasDatosCobro = Boolean(
+            datosCobro.banco || datosCobro.clabe || datosCobro.titular
+          );
+          actionResult = {
+            ordenConfirmada: data.ordenConfirmada,
+            ...(esTransferencia && hasDatosCobro ? { datosCobro } : {}),
+            ...(esTransferencia ? { mediosPago } : {}),
+          };
           if (onCatalogRefresh) {
             void onCatalogRefresh();
           }
@@ -1281,16 +1322,15 @@ export function AsistenteChatWidget({
                       style={
                         isUser
                           ? {
-                              backgroundColor: 'var(--brand-primary)',
-                              color: 'var(--brand-primary-fg)',
-                            }
+                            backgroundColor: 'var(--brand-primary)',
+                            color: 'var(--brand-primary-fg)',
+                          }
                           : undefined
                       }
-                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-2xs ${
-                        isUser
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-2xs ${isUser
                           ? 'rounded-br-sm font-medium'
                           : 'rounded-bl-sm border border-slate-200 bg-white text-slate-800'
-                      }`}
+                        }`}
                     >
                       <p className="whitespace-pre-line">{msg.text}</p>
 
@@ -1321,11 +1361,10 @@ export function AsistenteChatWidget({
                       {msg.reply?.horarioEnVivo && (
                         <div className="mt-2.5 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px]">
                           <div
-                            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-bold ${
-                              msg.reply.horarioEnVivo.abiertoAhora
+                            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-bold ${msg.reply.horarioEnVivo.abiertoAhora
                                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                                 : 'border-rose-200 bg-rose-50 text-rose-800'
-                            }`}
+                              }`}
                           >
                             <Clock className="h-3.5 w-3.5 shrink-0" />
                             <span>{msg.reply.horarioEnVivo.mensajeCorto}</span>
@@ -1337,11 +1376,10 @@ export function AsistenteChatWidget({
                               return (
                                 <li
                                   key={d.dia_semana}
-                                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 ${
-                                    esHoy
+                                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 ${esHoy
                                       ? 'bg-white font-bold text-slate-900 shadow-2xs'
                                       : 'text-slate-600'
-                                  }`}
+                                    }`}
                                 >
                                   <span>
                                     {d.nombre}
@@ -1602,11 +1640,10 @@ export function AsistenteChatWidget({
                             <p>
                               <strong>Entrega:</strong>{' '}
                               {msg.reply.ordenConfirmada.tipoEntrega === 'delivery'
-                                ? `Delivery${
-                                    msg.reply.ordenConfirmada.direccion
-                                      ? ` · ${msg.reply.ordenConfirmada.direccion}`
-                                      : ''
-                                  }`
+                                ? `Delivery${msg.reply.ordenConfirmada.direccion
+                                  ? ` · ${msg.reply.ordenConfirmada.direccion}`
+                                  : ''
+                                }`
                                 : msg.reply.ordenConfirmada.tipoEntrega === 'cita'
                                   ? 'Cita / Servicio'
                                   : 'Mostrador / Recoger'}
@@ -1687,21 +1724,19 @@ export function AsistenteChatWidget({
                       {/* Tarjeta de Confirmación de Prospecto en Aduana (IA) */}
                       {msg.reply?.prospectoConfirmado && (
                         <div
-                          className={`mt-2.5 space-y-2 rounded-xl border p-3 text-[11px] text-slate-800 ${
-                            msg.reply.prospectoConfirmado.estadoCalificacion ===
-                            'calificado'
+                          className={`mt-2.5 space-y-2 rounded-xl border p-3 text-[11px] text-slate-800 ${msg.reply.prospectoConfirmado.estadoCalificacion ===
+                              'calificado'
                               ? 'border-emerald-200 bg-emerald-50/90'
                               : 'border-sky-200 bg-sky-50/90'
-                          }`}
+                            }`}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span
-                              className={`inline-flex items-center gap-1.5 font-bold ${
-                                msg.reply.prospectoConfirmado
+                              className={`inline-flex items-center gap-1.5 font-bold ${msg.reply.prospectoConfirmado
                                   .estadoCalificacion === 'calificado'
                                   ? 'text-emerald-800'
                                   : 'text-sky-800'
-                              }`}
+                                }`}
                             >
                               <Flame className="h-4 w-4 text-amber-500" />
                               {msg.reply.prospectoConfirmado
@@ -1721,25 +1756,25 @@ export function AsistenteChatWidget({
                             </p>
                             {msg.reply.prospectoConfirmado
                               .citaAgendadaTexto && (
-                              <p>
-                                <strong>Visita / Llamada:</strong>{' '}
-                                {
-                                  msg.reply.prospectoConfirmado
-                                    .citaAgendadaTexto
-                                }
-                              </p>
-                            )}
+                                <p>
+                                  <strong>Visita / Llamada:</strong>{' '}
+                                  {
+                                    msg.reply.prospectoConfirmado
+                                      .citaAgendadaTexto
+                                  }
+                                </p>
+                              )}
                             {msg.reply.prospectoConfirmado.documentosCount >
                               0 && (
-                              <p>
-                                <strong>Documentos adjuntos:</strong>{' '}
-                                {
-                                  msg.reply.prospectoConfirmado
-                                    .documentosCount
-                                }{' '}
-                                archivo(s)
-                              </p>
-                            )}
+                                <p>
+                                  <strong>Documentos adjuntos:</strong>{' '}
+                                  {
+                                    msg.reply.prospectoConfirmado
+                                      .documentosCount
+                                  }{' '}
+                                  archivo(s)
+                                </p>
+                              )}
                           </div>
                           <a
                             href={msg.reply.prospectoConfirmado.whatsappUrl}
