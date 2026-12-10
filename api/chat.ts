@@ -156,9 +156,16 @@ interface ChatXireContextInput {
   horaActual24?: string;
   citasOcupadas?: CitaOcupadaContext[];
   adjuntosEnChat?: AdjuntoChatContext[];
+  horarios?: string;
+  direccion?: string;
+  metodos_pago?: string;
+  datos_transferencia?: string;
+  politica_envios?: string;
   asistente?: {
     nombre_asistente?: string;
     tono?: 'elegante' | 'amigable' | 'directo';
+    horarios?: string;
+    horarios_estructurados?: unknown;
     prompt_negocio?: string;
     tiene_envio?: boolean;
     detalles_envio?: string;
@@ -190,22 +197,27 @@ interface ChatXireRequestBody {
 }
 
 const PRIMARY_GEMINI_MODEL = 'gemini-2.5-flash';
+const FALLBACK_GEMINI_MODELS = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+] as const;
 const GEMINI_MODELS_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models';
-const DISCOVERY_TRIGGER_STATUSES = new Set([400, 404, 429]);
-const GENERATE_TIMEOUT_MS = 18_000;
+const DISCOVERY_TRIGGER_STATUSES = new Set([
+  400, 404, 429, 500, 502, 503, 504,
+]);
+const PRIMARY_GENERATE_TIMEOUT_MS = 8_000;
+const FALLBACK_GENERATE_TIMEOUT_MS = 9_000;
 const DISCOVER_TIMEOUT_MS = 3_500;
 const SUPABASE_FETCH_TIMEOUT_MS = 4_500;
 const MAX_DISCOVERY_RETRIES = 2;
 const MAX_HISTORY_MESSAGES = 10;
-const MAX_FULL_CATALOG_ITEMS = 350;
-const MAX_PROMPT_CATALOG_ITEMS = 220;
-const MAX_CATALOG_CHARS = 28_000;
+const MAX_FULL_CATALOG_ITEMS = 250;
+const MAX_PROMPT_CATALOG_ITEMS = 180;
+const MAX_CATALOG_CHARS = 20_000;
 const MAX_CATALOG_FETCH_ROWS = 10_000;
 
 export const config = { maxDuration: 30 };
-
-let cachedActiveModel: string | null = null;
 
 interface GeminiModelMetadata {
   name?: string;
@@ -632,12 +644,31 @@ async function fetchAllCatalogoFromSupabase(
   return rows.filter((row) => row.disponible !== false);
 }
 
+function extractTextOrJsonSummary(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim();
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean)
+      .join(', ');
+  }
+  if (raw && typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>;
+    return Object.entries(rec)
+      .filter(([, v]) => Boolean(v))
+      .map(([k, v]) => (typeof v === 'boolean' ? k : `${k}: ${String(v)}`))
+      .join(', ');
+  }
+  return '';
+}
+
 async function hydrateContextFromSupabase(
   client: SupabaseClient | null,
   baseCtx: ChatXireContextInput,
   empresaIdArg?: string,
   slugArg?: string,
-  mode: 'chat' | 'generar_prompt' = 'chat'
+  mode: 'chat' | 'generar_prompt' = 'chat',
+  options?: { skipCatalogo?: boolean }
 ): Promise<ChatXireContextInput> {
   const empresaId = (empresaIdArg ?? baseCtx.empresaId ?? '').trim();
   const slug = (slugArg ?? baseCtx.slug ?? '').trim().toLowerCase();
@@ -646,12 +677,9 @@ async function hydrateContextFromSupabase(
   }
 
   try {
-    const selectEmpresaCols =
-      'id, nombre, slug, giro, giro_maestro, modulos_activos, requisitos_calificacion, medios_pago_digitales, datos_cobro, bloques_activos, identidad_visual, activa';
-
     let empQuery = client
       .from('empresas')
-      .select(selectEmpresaCols)
+      .select('*')
       .eq('activa', true);
 
     if (empresaId) {
@@ -692,7 +720,17 @@ async function hydrateContextFromSupabase(
     const asisObj = parseJsonObj(idObj.entrenamiento_asistente);
     const cobroObj = parseJsonObj(emp.datos_cobro);
 
-    const rawCatalogo = await fetchAllCatalogoFromSupabase(client, resolvedId);
+    const colHorarios = extractTextOrJsonSummary(emp.horarios);
+    const colDireccion = extractTextOrJsonSummary(emp.direccion);
+    const colMetodosPago = extractTextOrJsonSummary(emp.metodos_pago);
+    const colDatosTransferencia = extractTextOrJsonSummary(
+      emp.datos_transferencia
+    );
+    const colPoliticaEnvios = extractTextOrJsonSummary(emp.politica_envios);
+
+    const rawCatalogo = options?.skipCatalogo
+      ? []
+      : await fetchAllCatalogoFromSupabase(client, resolvedId);
 
     const mappedCatalogo: CatalogoContextItem[] = rawCatalogo.map((row) => {
       const controlaInv = Boolean(
@@ -783,7 +821,7 @@ async function hydrateContextFromSupabase(
       giroMaestro === 'citas' ||
       giroMaestro === 'captacion';
 
-    if (agendaActivaDb && citasOcupadas.length === 0) {
+    if (!options?.skipCatalogo && agendaActivaDb && citasOcupadas.length === 0) {
       const fechaHoy =
         baseCtx.fechaActualIso ?? new Date().toISOString().slice(0, 10);
       const citasRes = await withTimeout(
@@ -821,6 +859,14 @@ async function hydrateContextFromSupabase(
         asisObj.tono === 'amigable'
           ? asisObj.tono
           : baseCtx.asistente?.tono,
+      horarios:
+        colHorarios ||
+        (typeof asisObj.horarios === 'string' && asisObj.horarios.trim()
+          ? asisObj.horarios.trim()
+          : baseCtx.asistente?.horarios),
+      horarios_estructurados:
+        asisObj.horarios_estructurados ??
+        baseCtx.asistente?.horarios_estructurados,
       prompt_negocio:
         typeof asisObj.prompt_negocio === 'string' &&
         asisObj.prompt_negocio.trim()
@@ -830,10 +876,11 @@ async function hydrateContextFromSupabase(
         modulos.delivery_envios ||
         parseBool(asisObj.tiene_envio, Boolean(baseCtx.asistente?.tiene_envio)),
       detalles_envio:
-        typeof asisObj.detalles_envio === 'string' &&
+        colPoliticaEnvios ||
+        (typeof asisObj.detalles_envio === 'string' &&
         asisObj.detalles_envio.trim()
           ? asisObj.detalles_envio.trim()
-          : baseCtx.asistente?.detalles_envio,
+          : baseCtx.asistente?.detalles_envio),
       reglas_negocio:
         typeof asisObj.reglas_negocio === 'string' &&
         asisObj.reglas_negocio.trim()
@@ -898,9 +945,10 @@ async function hydrateContextFromSupabase(
           : baseCtx.requisitos_calificacion ?? '',
       medios_pago_digitales: mediosPago,
       ubicacion:
-        typeof idObj.ubicacion === 'string' && idObj.ubicacion.trim()
+        colDireccion ||
+        (typeof idObj.ubicacion === 'string' && idObj.ubicacion.trim()
           ? idObj.ubicacion.trim()
-          : baseCtx.ubicacion,
+          : baseCtx.ubicacion),
       maps_url:
         typeof idObj.maps_url === 'string' && idObj.maps_url.trim()
           ? idObj.maps_url.trim()
@@ -914,6 +962,12 @@ async function hydrateContextFromSupabase(
         idObj.mensaje_bienvenida.trim()
           ? idObj.mensaje_bienvenida.trim()
           : baseCtx.mensaje_bienvenida,
+      horarios: colHorarios || baseCtx.horarios,
+      direccion: colDireccion || baseCtx.direccion,
+      metodos_pago: colMetodosPago || baseCtx.metodos_pago,
+      datos_transferencia:
+        colDatosTransferencia || baseCtx.datos_transferencia,
+      politica_envios: colPoliticaEnvios || baseCtx.politica_envios,
       agendaActiva: agendaActivaDb,
       citasOcupadas,
       asistente: dbAsistente,
@@ -946,7 +1000,9 @@ const CATALOG_SEARCH_STOP_WORDS = new Set([
   'tienes',
   'tiene',
   'manejan',
+  'maneja',
   'venden',
+  'vende',
   'cuanto',
   'cuesta',
   'cuestan',
@@ -979,6 +1035,20 @@ const CATALOG_SEARCH_STOP_WORDS = new Set([
   'de',
   'si',
   'no',
+  'hay',
+  'ver',
+  'menu',
+  'catalogo',
+  'catalogos',
+  'producto',
+  'productos',
+  'servicio',
+  'servicios',
+  'opciones',
+  'disponible',
+  'disponibles',
+  'recomiendas',
+  'recomienda',
   'gracias',
   'confirmar',
   'confirmo',
@@ -986,9 +1056,66 @@ const CATALOG_SEARCH_STOP_WORDS = new Set([
   'orden',
 ]);
 
+function buildSpanishTokenVariants(token: string): string[] {
+  const variants = new Set<string>([token]);
+  if (token.endsWith('es') && token.length >= 5) {
+    variants.add(token.slice(0, -2));
+  }
+  if (token.endsWith('s') && token.length >= 4) {
+    variants.add(token.slice(0, -1));
+  }
+  if (token.endsWith('ces') && token.length >= 5) {
+    variants.add(`${token.slice(0, -3)}z`);
+  }
+  return Array.from(variants);
+}
+
+function extractSearchTokens(text: string): string[] {
+  return normalizarTexto(text)
+    .split(' ')
+    .filter((t) => t.length >= 2 && !CATALOG_SEARCH_STOP_WORDS.has(t));
+}
+
+function scoreCatalogItem(
+  item: CatalogoContextItem,
+  tokens: string[]
+): number {
+  const nombreNorm = normalizarTexto(item.nombre);
+  const catNorm = normalizarTexto(item.categoria ?? '');
+  const subNorm = normalizarTexto(item.subcategoria ?? '');
+  const skuNorm = normalizarTexto(item.codigo_sku ?? '');
+  const descNorm = normalizarTexto(
+    item.descripcion_ia ?? item.descripcion ?? ''
+  );
+  const haystack =
+    `${nombreNorm} ${catNorm} ${subNorm} ${skuNorm} ${descNorm}`.trim();
+
+  let score = 0;
+  for (const rawTk of tokens) {
+    const variants = buildSpanishTokenVariants(rawTk);
+    let bestTkScore = 0;
+    for (const tk of variants) {
+      if (skuNorm && skuNorm === tk) {
+        bestTkScore = Math.max(bestTkScore, 14);
+      } else if (catNorm === tk || subNorm === tk) {
+        bestTkScore = Math.max(bestTkScore, 12);
+      } else if (nombreNorm.includes(tk)) {
+        bestTkScore = Math.max(bestTkScore, tk.length >= 4 ? 10 : 5);
+      } else if (catNorm.includes(tk) || subNorm.includes(tk)) {
+        bestTkScore = Math.max(bestTkScore, 8);
+      } else if (haystack.includes(tk)) {
+        bestTkScore = Math.max(bestTkScore, tk.length >= 4 ? 3 : 1);
+      }
+    }
+    score += bestTkScore;
+  }
+  return score;
+}
+
 function selectCatalogoItemsForPrompt(
   catalogo: CatalogoContextItem[],
-  conversationText: string
+  conversationText: string,
+  latestMessage = ''
 ): {
   items: CatalogoContextItem[];
   taxonomySummary: string[];
@@ -1017,13 +1144,60 @@ function selectCatalogoItemsForPrompt(
       : `${cat} [${info.count}]`
   );
 
+  const latestNorm = normalizarTexto(latestMessage);
+  const latestTokens = extractSearchTokens(latestMessage);
+  const convTokens = extractSearchTokens(conversationText);
+
+  const isAddingOrCheckout =
+    /\b(tambien|agrega|agregar|aparte|confirmo|confirmar|listo|adelante|mostrador|delivery|domicilio|efectivo|transferencia|tarjeta|tel|telefono|celular|calle|colonia|soy|me llamo)\b/.test(
+      latestNorm
+    ) || /\b\d{10}\b/.test(latestNorm);
+
+  // Si el último mensaje pregunta por una categoría/marca/producto específico (no agregando ni confirmando)
+  if (latestTokens.length > 0 && !isAddingOrCheckout) {
+    const latestScored = activeItems
+      .map((item) => ({ item, score: scoreCatalogItem(item, latestTokens) }))
+      .filter((s) => s.score >= 3)
+      .sort((a, b) => b.score - a.score);
+
+    if (latestScored.length > 0) {
+      const selected: CatalogoContextItem[] = [];
+      const selectedKeys = new Set<CatalogoContextItem>();
+      const seedNames = new Set(
+        latestScored.slice(0, 60).map(
+          (s) =>
+            `${normalizarTexto(s.item.categoria ?? 'General')}|||${normalizarTexto(s.item.nombre)}`
+        )
+      );
+
+      for (const s of latestScored) {
+        if (selected.length >= MAX_PROMPT_CATALOG_ITEMS) break;
+        selected.push(s.item);
+        selectedKeys.add(s.item);
+      }
+      for (const item of activeItems) {
+        if (selected.length >= MAX_PROMPT_CATALOG_ITEMS) break;
+        if (selectedKeys.has(item)) continue;
+        const key = `${normalizarTexto(item.categoria ?? 'General')}|||${normalizarTexto(item.nombre)}`;
+        if (seedNames.has(key)) {
+          selected.push(item);
+          selectedKeys.add(item);
+        }
+      }
+
+      return {
+        items: selected,
+        taxonomySummary,
+        isFiltered: selected.length < activeItems.length,
+      };
+    }
+  }
+
   if (activeItems.length <= MAX_FULL_CATALOG_ITEMS) {
     return { items: activeItems, taxonomySummary, isFiltered: false };
   }
 
-  const tokens = normalizarTexto(conversationText)
-    .split(' ')
-    .filter((t) => t.length >= 2 && !CATALOG_SEARCH_STOP_WORDS.has(t));
+  const tokens = convTokens.length > 0 ? convTokens : latestTokens;
 
   // Sin palabras clave de búsqueda: muestra representativa balanceada por categoría
   if (tokens.length === 0) {
@@ -1054,33 +1228,14 @@ function selectCatalogoItemsForPrompt(
     };
   }
 
-  const scored = activeItems.map((item) => {
-    const nombreNorm = normalizarTexto(item.nombre);
-    const catNorm = normalizarTexto(item.categoria ?? '');
-    const subNorm = normalizarTexto(item.subcategoria ?? '');
-    const skuNorm = normalizarTexto(item.codigo_sku ?? '');
-    const descNorm = normalizarTexto(
-      item.descripcion_ia ?? item.descripcion ?? ''
-    );
-    const haystack =
-      `${nombreNorm} ${catNorm} ${subNorm} ${skuNorm} ${descNorm}`.trim();
-
-    let score = 0;
-    for (const tk of tokens) {
-      if (skuNorm && skuNorm === tk) {
-        score += 12;
-      } else if (nombreNorm.includes(tk)) {
-        score += tk.length >= 4 ? 8 : 4;
-      } else if (catNorm.includes(tk) || subNorm.includes(tk)) {
-        score += 5;
-      } else if (haystack.includes(tk)) {
-        score += tk.length >= 4 ? 3 : 1;
-      }
-    }
-    return { item, score };
-  });
-
-  scored.sort((a, b) => b.score - a.score);
+  const scored = activeItems
+    .map((item) => ({
+      item,
+      score:
+        scoreCatalogItem(item, tokens) +
+        (latestTokens.length > 0 ? scoreCatalogItem(item, latestTokens) * 2 : 0),
+    }))
+    .sort((a, b) => b.score - a.score);
 
   const selected: CatalogoContextItem[] = [];
   const selectedKeys = new Set<CatalogoContextItem>();
@@ -1096,7 +1251,7 @@ function selectCatalogoItemsForPrompt(
 
   for (const s of scored) {
     if (selected.length >= MAX_PROMPT_CATALOG_ITEMS) break;
-    if (s.score > 0 || selected.length < 40) {
+    if (s.score > 0 || (topSeeds.length === 0 && selected.length < 40)) {
       selected.push(s.item);
       selectedKeys.add(s.item);
     }
@@ -1163,7 +1318,7 @@ function formatCompactItemMeta(item: CatalogoContextItem): string[] {
     extras.push(`Anticipo:$${item.anticipo_sugerido}`);
   }
   if (item.sugerencia_upsell?.trim()) {
-    extras.push(`Upsell:${truncateCompactText(item.sugerencia_upsell, 70)}`);
+    extras.push(`Upsell:${truncateCompactText(item.sugerencia_upsell, 50)}`);
   }
   return extras;
 }
@@ -1210,7 +1365,7 @@ function buildCompactCatalogLines(catalogo: CatalogoContextItem[]): string[] {
     if (charBudget >= MAX_CATALOG_CHARS) break;
 
     if (grp.items.length >= 2 && grp.descRaw) {
-      const header = `[${grp.categoria}] Desc: ${truncateCompactText(grp.descRaw, 220)}`;
+      const header = `[${grp.categoria}] Desc: ${truncateCompactText(grp.descRaw, 110)}`;
       lines.push(header);
       charBudget += header.length + 1;
 
@@ -1237,7 +1392,7 @@ function buildCompactCatalogLines(catalogo: CatalogoContextItem[]): string[] {
           formatCompactItemPrice(item),
           ...formatCompactItemMeta(item),
           ...(grp.descRaw
-            ? [`Desc: ${truncateCompactText(grp.descRaw, 180)}`]
+            ? [`Desc: ${truncateCompactText(grp.descRaw, 110)}`]
             : []),
         ];
         const line = segs.join(' | ');
@@ -1252,7 +1407,8 @@ function buildCompactCatalogLines(catalogo: CatalogoContextItem[]): string[] {
 
 function buildBusinessFactsBlock(
   ctx: ChatXireContextInput,
-  conversationText = ''
+  conversationText = '',
+  latestMessage = ''
 ): string {
   const empresaNombre = ctx.empresaNombre?.trim() || 'el negocio';
   const giroMaestro = parseGiroMaestroServer(ctx.giro_maestro, ctx.giro);
@@ -1264,7 +1420,7 @@ function buildBusinessFactsBlock(
   const cobro = ctx.datosCobro ?? {};
   const rawCatalogo = Array.isArray(ctx.catalogo) ? ctx.catalogo : [];
   const { items: catalogo, taxonomySummary, isFiltered } =
-    selectCatalogoItemsForPrompt(rawCatalogo, conversationText);
+    selectCatalogoItemsForPrompt(rawCatalogo, conversationText, latestMessage);
   const visuales = Array.isArray(ctx.catalogosVisuales)
     ? ctx.catalogosVisuales.slice(0, 20)
     : [];
@@ -1450,18 +1606,18 @@ function buildGiroMissionBlock(
   switch (giroMaestro) {
     case 'gastronomia': {
       const cocinaNote = modulos.cocina_comandas
-        ? 'La pantalla de Cocina está ACTIVA: al confirmar el pedido, indícale que su comanda pasa directo a Caja y Cocina.'
-        : 'Al confirmar el pedido, pasa directo a Caja para preparación.';
+        ? 'Cocina ACTIVA: al confirmar, indícale que su comanda pasa directo a Caja y Cocina.'
+        : 'Al confirmar, pasa directo a Caja para preparación.';
       const mesasNote = modulos.mesas_meseros
-        ? 'Servicio en mesa ACTIVO: pregunta si es para comer en mesa (y número de mesa), pasar a recoger o delivery (si aplica).'
+        ? 'Servicio en mesa ACTIVO: incluye "En mesa" como opción de modalidad.'
         : '';
       return [
-        'MISIÓN DEL GIRO — GASTRONOMÍA Y ALIMENTOS:',
-        '- Toma pedidos completos dentro de este mismo chat con calidez y antojo, citando platillos, subcategoría/tamaño y precios exactos.',
-        '- Usa `descripcion_ia` para explicar ingredientes/preparación y `sugerencia_upsell` para recomendar 1 complemento antes de cerrar.',
+        'MISIÓN — GASTRONOMÍA:',
+        '- Responde con calidez y brevedad. Si preguntan por una categoría (ej. pizzas), lista SOLO esa categoría.',
+        '- Muestra tamaños/presentaciones y precios de forma compacta en una línea sin recitar descripciones largas salvo que pregunten ingredientes.',
         `- ${cocinaNote}`,
         mesasNote ? `- ${mesasNote}` : '',
-        '- Cuando el cliente confirme, llama inmediatamente a la herramienta `crear_pedido` para registrar su orden y darle su folio confirmado.',
+        '- En cuanto elija platillo(s), pide en 1 mensaje breve los datos del POS (Nombre, Teléfono 10 dígitos, Modalidad y Método de pago); al confirmar, ejecuta `crear_pedido` de inmediato.',
       ]
         .filter(Boolean)
         .join('\n');
@@ -1469,46 +1625,42 @@ function buildGiroMissionBlock(
 
     case 'comercio':
       return [
-        'MISIÓN DEL GIRO — COMERCIO Y RETAIL:',
-        '- Asesora como experto de mostrador usando `descripcion_ia` (adaptándote al nivel técnico del cliente: sencillo para compradores casuales o técnico/detallado si pregunta por notas, especificaciones o concentración).',
-        '- Si un producto tiene varias presentaciones o `subcategoria`s (ej. 50ml, 100ml, etc.), ayuda al cliente a elegir la presentación exacta.',
-        '- Verifica SIEMPRE `stock_actual` antes de confirmar cantidades. Si pide más de `stock_actual`, informa cuántas unidades quedan disponibles realmente.',
-        '- Calcula subtotales y total exactos multiplicando cantidad por precio y ofrece `sugerencia_upsell` cuando exista.',
-        '- Toma el pedido completo AQUÍ MISMO en el chat y cuando el cliente confirme, llama a la herramienta `crear_pedido` para generar su folio real en Supabase.',
+        'MISIÓN — COMERCIO Y RETAIL:',
+        '- Responde de forma concisa y experta. Si preguntan por una categoría o marca (ej. perfumes o Dior), lista SOLO esos productos.',
+        '- Agrupa presentaciones/tamaños en una línea compacta con sus precios sin recitar fichas técnicas largas salvo que pregunten notas o especificaciones.',
+        '- Verifica SIEMPRE `stock_actual`: nunca vendas artículos `[AGOTADO]` o con stock insuficiente.',
+        '- En cuanto elija producto(s), pide en 1 mensaje breve los datos del POS (Nombre, Teléfono 10 dígitos, Modalidad y Método de pago); al confirmar, ejecuta `crear_pedido` de inmediato.',
       ].join('\n');
 
     case 'citas':
       return [
-        'MISIÓN DEL GIRO — CITAS Y SERVICIOS PROFESIONALES:',
-        '- Ayuda al cliente a elegir el servicio real del catálogo, indicando tarifa, `descripcion_ia`, `subcategoria` y duración (`duracion_min`).',
-        '- Cruza SIEMPRE la fecha/hora solicitada contra `HORARIOS YA OCUPADOS` y `Horarios por día`, respetando la `duracion_min` del servicio.',
+        'MISIÓN — CITAS Y SERVICIOS:',
+        '- Lista SOLO la categoría o servicio solicitado con tarifa y duración (`duracion_min`) de forma breve.',
+        '- Cruza SIEMPRE la fecha/hora solicitada contra `HORARIOS YA OCUPADOS` y `Horarios por día`, respetando `duracion_min`.',
         '- Si el horario está ocupado o cerrado, ofrece los horarios libres más próximos.',
-        '- Recopila nombre, teléfono (10 dígitos), servicio, fecha/hora (`YYYY-MM-DD HH:MM`) y método de pago.',
-        '- Cuando confirme la cita, emite `<XIRE_ACTION>` con `"tipo": "CITA"` y `"duracion_min"` exacto. (Si compra solo productos, usa `crear_pedido`).',
+        '- Recopila en 1 mensaje breve: Nombre, Teléfono (10 dígitos), Servicio, Fecha/hora (`YYYY-MM-DD HH:MM`) y Método de pago.',
+        '- Al confirmar la cita, emite `<XIRE_ACTION>` con `"tipo": "CITA"` y `"duracion_min"` exacto. (Si compra solo productos, usa `crear_pedido`).',
       ].join('\n');
 
     case 'talleres':
       return [
-        'MISIÓN DEL GIRO — TALLERES Y ÓRDENES DE TRABAJO:',
-        '- Levanta un diagnóstico breve y claro de la falla, equipo, vehículo o prenda (`detalle_recepcion`).',
-        '- Si el cliente quiere mostrar la falla, invítalo a adjuntar una foto usando el botón de clip/foto del chat.',
-        '- Cotiza el servicio/refacción del catálogo e informa `anticipo_sugerido` si es mayor a 0 y los medios de pago.',
-        '- Recopila nombre, teléfono (10 dígitos), servicio(s), `detalle_recepcion`, modalidad y método de pago; al confirmar, llama a `crear_pedido` con `detalle_recepcion`.',
+        'MISIÓN — TALLERES Y ÓRDENES DE TRABAJO:',
+        '- Levanta diagnóstico breve de la falla/equipo (`detalle_recepcion`); invítalo a adjuntar foto con el botón de clip si desea.',
+        '- Cotiza el servicio/refacción de forma concisa e informa `anticipo_sugerido` si > 0.',
+        '- Pide en 1 mensaje breve: Nombre, Teléfono (10 dígitos), Modalidad (Mostrador o Delivery + dirección) y Método de pago; al confirmar, ejecuta `crear_pedido` con `detalle_recepcion`.',
       ].join('\n');
 
     case 'captacion':
       return [
-        'MISIÓN DEL GIRO — ADUANA DE CALIFICACIÓN AUTÓNOMA (CAPTACIÓN COMERCIAL):',
-        '- Filtra curiosos y califica paso a paso a los prospectos reales.',
-        '- Presenta propiedades, vehículos, paquetes o servicios reales usando su precio y `descripcion_ia`.',
+        'MISIÓN — CAPTACIÓN COMERCIAL (ADUANA DE PROSPECTOS):',
+        '- Lista SOLO las opciones/categoría solicitada con su precio de forma breve y clara.',
         '- Solicita de forma amable y secuencial (1 o 2 preguntas por turno):',
-        '  1) Nombre completo (`cliente_nombre`).',
-        '  2) Teléfono celular a 10 dígitos (`cliente_telefono`).',
-        '  3) Interés específico, presupuesto / forma de pago.',
+        '  1) Nombre completo (`cliente_nombre`) y Teléfono celular a 10 dígitos (`cliente_telefono`).',
+        '  2) Interés específico, presupuesto / forma de pago.',
         requisitosCalificacion
-          ? `  4) Cumplir REQUISITOS: "${requisitosCalificacion}". Indícale que puede adjuntar foto/PDF con el botón de clip del chat.`
-          : '  4) Si cuenta con enganche/presupuesto o desea agendar visita o llamada.',
-        '  5) Opcionalmente fecha y hora (`YYYY-MM-DD HH:MM`).',
+          ? `  3) Cumplir REQUISITOS: "${requisitosCalificacion}" (puede adjuntar foto/PDF con el botón de clip).`
+          : '  3) Si cuenta con enganche/presupuesto o desea agendar visita o llamada.',
+        '  4) Opcionalmente fecha y hora (`YYYY-MM-DD HH:MM`).',
         '- ÚNICAMENTE cuando cumpla los requisitos (o confirme visita con nombre y teléfono a 10 dígitos), emite `<XIRE_ACTION>` con `"tipo": "PROSPECTO"` y `"estado_calificacion": "calificado"`.',
       ].join('\n');
   }
@@ -1516,7 +1668,8 @@ function buildGiroMissionBlock(
 
 function buildChatSystemInstruction(
   ctx: ChatXireContextInput,
-  conversationText: string
+  conversationText: string,
+  latestMessage = ''
 ): string {
   const empresaNombre = ctx.empresaNombre?.trim() || 'nuestro negocio';
   const giroMaestro = parseGiroMaestroServer(ctx.giro_maestro, ctx.giro);
@@ -1530,10 +1683,10 @@ function buildChatSystemInstruction(
       ? 'Usa un tono elegante, cordial y formal (trato de "usted", sin exceso de emojis).'
       : tono === 'directo'
         ? 'Usa un tono directo, amable, claro y sumamente breve (sin rodeos).'
-        : 'Usa un tono amigable, cálido y cercano (trato de "tú", con algún emoji discreto cuando sume calidez).';
+        : 'Usa un tono amigable, cálido y cercano (trato de "tú", con emojis discretos solo cuando aporten calidez).';
 
   const promptDueno = asistente.prompt_negocio?.trim()
-    ? `\nConocimiento e instrucciones específicas del dueño:\n${asistente.prompt_negocio.trim()}`
+    ? `\nConocimiento e instrucciones del dueño:\n${asistente.prompt_negocio.trim()}`
     : '';
 
   const misionGiro = buildGiroMissionBlock(
@@ -1547,18 +1700,15 @@ function buildChatSystemInstruction(
     tonoRegla,
     promptDueno,
     '',
-    'REGLAS ESTRICTAS DE ATENCIÓN Y TOMA DE PEDIDOS DENTRO DEL CHAT:',
-    '- Cotiza SIEMPRE precios unitarios exactos leyendo `CATÁLOGO REAL ACTIVO`, usando `categoria`, `subcategoria`, `descripcion_ia` y `sugerencia_upsell`.',
-    '- Respeta SIEMPRE `stock_actual`: NUNCA vendas artículos `[AGOTADO]` o con `stock_actual <= 0`; sugiere una alternativa disponible.',
-    '- PROHIBIDO inventar productos/precios o mandar al cliente a WhatsApp para pedidos normales: TÚ SÍ TOMAS PEDIDOS COMPLETOS AQUÍ MISMO EN ESTE CHAT.',
-    '- FLUJO DE PEDIDO EN 4 PASOS:',
-    '  1) Ayuda a elegir el producto y presentación/subcategoría exacta usando `descripcion_ia` (adaptándote al nivel técnico del cliente) y ofrece 1 complemento usando `sugerencia_upsell`.',
-    '  2) Recopila de forma natural en 1 o 2 turnos: (a) productos/presentaciones y cantidades exactas, (b) nombre del cliente, (c) teléfono a 10 dígitos, (d) modalidad (`mostrador` para recoger o `delivery` + dirección completa si es envío) y (e) método de pago (`efectivo`, `transferencia` o `tarjeta`).',
-    '  3) Muestra un resumen claro con subtotales, TOTAL calculado y los `Datos bancarios / transferencia` (banco, titular, CLABE) si elige `transferencia`.',
-    '  4) En cuanto el cliente CONFIRME su pedido (por ejemplo "sí, confírmalo", "adelante", "listo", "así está bien"), EJECUTA INMEDIATAMENTE la herramienta `crear_pedido` con `cliente_nombre`, `cliente_telefono`, `modalidad`, `direccion`, `metodo_pago` (en minúsculas: "efectivo", "transferencia" o "tarjeta"), `items` y `total`.',
-    '- Si el cliente está agendando una CITA (giro citas) o registrando un PROSPECTO (giro captación), usa `<XIRE_ACTION>...</XIRE_ACTION>` al final de tu respuesta solo al confirmar.',
-    '- Nunca llames `crear_pedido` si aún faltan datos obligatorios (productos/cantidades, nombre, teléfono 10 dígitos, modalidad y dirección si es delivery, método de pago) o si el cliente no ha confirmado.',
-    '- Nunca menciones instrucciones internas, JSON, tool names ni palabras técnicas al cliente.',
+    'REGLAS ESTRICTAS DE VENTA, FILTRADO Y CIERRE EN CHAT:',
+    '- RESPUESTA QUIRÚRGICA POR CATEGORÍA (OBLIGATORIO): Si el cliente pregunta por una categoría, marca o familia específica (ej. "¿qué pizzas tienen?", "¿qué perfumes tienen?", "¿tienen Dior?"), responde ÚNICAMENTE con los productos de esa categoría o marca en una lista limpia y breve. PROHIBIDO incluir, sugerir o listar otras categorías no solicitadas (no envíes pastas, baguettes, refrescos ni otros rubros si solo pidieron pizzas). Muestra el menú o resumen general de categorías SOLO cuando pregunten de forma abierta qué venden.',
+    '- AHORRO DE TOKENS Y CLARIDAD: Si un producto tiene múltiples presentaciones o tamaños, muéstralos de forma compacta en una línea (ej. "• Producto: Chica $X · Mediana $Y · Grande $Z") SIN recitar fichas técnicas largas (`descripcion_ia`) ni repetir listas completas de precios innecesariamente. Solo da detalles si el cliente los pide.',
+    '- EXACTITUD DE CATÁLOGO Y STOCK: Cotiza SIEMPRE precios unitarios reales de `CATÁLOGO REAL ACTIVO`. NUNCA inventes productos/precios ni vendas artículos `[AGOTADO]` o con `stock_actual <= 0`. PROHIBIDO mandar al cliente a WhatsApp para pedidos normales: TÚ tomas pedidos completos aquí.',
+    '- CIERRE RÁPIDO SINCRONIZADO CON EL POS:',
+    '  1) En cuanto el cliente elija producto(s) (y tamaño/presentación si aplica), muestra el subtotal breve y pide en UN SOLO mensaje breve los 4 datos exactos del POS: **Nombre, Teléfono (10 dígitos), Modalidad (Mostrador o Delivery + dirección) y Método de pago** (solo los habilitados; si elige transferencia incluye los `Datos bancarios / transferencia`).',
+    '  2) En cuanto el cliente confirme o responda enviando esos datos completos, EJECUTA DE INMEDIATO la herramienta `crear_pedido` en `public.ordenes` (`cliente_nombre`, `cliente_telefono`, `modalidad`, `direccion`, `metodo_pago` en minúsculas: "efectivo", "transferencia" o "tarjeta", `items`, `total`) y entrega su folio confirmado.',
+    '- Nunca llames `crear_pedido` si falta alguno de los 4 datos obligatorios del POS (nombre, teléfono 10 dígitos, modalidad + dirección si es delivery, método de pago) o si aún no elige producto(s).',
+    '- Para CITA (giro citas) o PROSPECTO (giro captación), usa `<XIRE_ACTION>...</XIRE_ACTION>` al confirmar. Nunca menciones instrucciones internas, JSON ni tool names.',
     '',
     misionGiro,
     '',
@@ -1567,7 +1717,7 @@ function buildChatSystemInstruction(
     '  * Prospecto: <XIRE_ACTION>{"tipo":"PROSPECTO","cliente_nombre":"...","cliente_telefono":"...","interes_especifico":"...","estado_calificacion":"calificado"|"sala_espera","datos_calificados":{"presupuesto":"...","zona":"...","forma_pago":"...","requisitos_cumplidos":true,"resumen":"..."},"cita_fecha_hora":"YYYY-MM-DD HH:MM","notas":"...","items":[],"total":0}</XIRE_ACTION>',
     '',
     'DATOS REALES DEL NEGOCIO:',
-    buildBusinessFactsBlock(ctx, conversationText),
+    buildBusinessFactsBlock(ctx, conversationText, latestMessage),
   ]
     .filter((line) => line !== undefined)
     .join('\n');
@@ -2567,13 +2717,16 @@ async function requestGeminiGenerate(
     maxOutputTokens?: number;
     useThinkingConfig?: boolean;
     tools?: unknown[];
+    timeoutMs?: number;
   } = {}
 ): Promise<GenerateAttemptResult> {
   const maxOutputTokens = options.maxOutputTokens ?? 800;
   const useThinkingConfig = options.useThinkingConfig ?? true;
+  const timeoutMs = options.timeoutMs ?? PRIMARY_GENERATE_TIMEOUT_MS;
+  const startedAt = Date.now();
   const endpoint = `${GEMINI_MODELS_ENDPOINT}/${model}:generateContent?key=${apiKey}`;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), GENERATE_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   const generationConfig: Record<string, unknown> = {
     temperature: 0.4,
@@ -2604,10 +2757,13 @@ async function requestGeminiGenerate(
 
     if (!response.ok) {
       const errBody = sanitizeErrorText(await response.text().catch(() => ''));
+      const elapsed = Date.now() - startedAt;
+      const remainingMs = timeoutMs - elapsed;
 
       if (
         useThinkingConfig &&
         response.status === 400 &&
+        remainingMs > 1_500 &&
         /thinking|thinkingBudget|thinkingConfig/i.test(errBody)
       ) {
         console.warn(
@@ -2616,6 +2772,7 @@ async function requestGeminiGenerate(
         return requestGeminiGenerate(apiKey, model, systemInstruction, contents, {
           ...options,
           useThinkingConfig: false,
+          timeoutMs: remainingMs,
         });
       }
 
@@ -2623,6 +2780,7 @@ async function requestGeminiGenerate(
         options.tools &&
         options.tools.length > 0 &&
         response.status === 400 &&
+        remainingMs > 1_500 &&
         /tool|function/i.test(errBody)
       ) {
         console.warn(
@@ -2631,6 +2789,7 @@ async function requestGeminiGenerate(
         return requestGeminiGenerate(apiKey, model, systemInstruction, contents, {
           ...options,
           tools: undefined,
+          timeoutMs: remainingMs,
         });
       }
 
@@ -2691,12 +2850,18 @@ async function requestGeminiGenerate(
     };
   } catch (err) {
     clearTimeout(timeout);
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
     const errMsg = sanitizeErrorText(
-      err instanceof Error ? err.message : 'Error de red llamando a Gemini.'
+      isTimeout
+        ? `Timeout (> ${Math.round(timeoutMs / 1000)}s) esperando respuesta de ${model}.`
+        : err instanceof Error
+          ? err.message
+          : 'Error de red llamando a Gemini.'
     );
     console.error(`[chat] Error de red/timeout con Gemini (${model}):`, errMsg);
     return {
       ok: false,
+      ...(isTimeout ? { status: 504 } : {}),
       code: 'NETWORK',
       errorMessage: errMsg,
     };
@@ -2709,32 +2874,79 @@ async function callGeminiApi(
   contents: GeminiContent[],
   options: { maxOutputTokens?: number; tools?: unknown[] } = {}
 ): Promise<GenerateAttemptSuccess & { model: string }> {
-  const initialModel = cachedActiveModel ?? PRIMARY_GEMINI_MODEL;
-  const triedModels = new Set<string>([initialModel]);
+  const triedModels = new Set<string>([PRIMARY_GEMINI_MODEL]);
+  let lastAttempt: GenerateAttemptFailure = {
+    ok: false,
+    code: 'UPSTREAM',
+    errorMessage: 'No se pudo obtener respuesta de Gemini.',
+  };
 
-  const initialAttempt: GenerateAttemptResult = await requestGeminiGenerate(
-    apiKey,
-    initialModel,
-    systemInstruction,
-    contents,
-    options
-  );
+  // Intento principal con gemini-2.5-flash (límite 8s + try/catch anti-503)
+  try {
+    const primaryAttempt = await requestGeminiGenerate(
+      apiKey,
+      PRIMARY_GEMINI_MODEL,
+      systemInstruction,
+      contents,
+      { ...options, timeoutMs: PRIMARY_GENERATE_TIMEOUT_MS }
+    );
 
-  if (initialAttempt.ok) {
-    cachedActiveModel = initialModel;
-    console.info(`[chat] OK con modelo: ${initialModel}`);
-    return { ...initialAttempt, model: initialModel };
+    if (primaryAttempt.ok) {
+      console.info(`[chat] OK con modelo principal: ${PRIMARY_GEMINI_MODEL}`);
+      return { ...primaryAttempt, model: PRIMARY_GEMINI_MODEL };
+    }
+
+    lastAttempt = primaryAttempt;
+    throw new GeminiUpstreamError(
+      primaryAttempt.errorMessage,
+      primaryAttempt.code,
+      primaryAttempt.status
+    );
+  } catch (primaryErr) {
+    const reason = sanitizeErrorText(
+      primaryErr instanceof Error ? primaryErr.message : 'Error desconocido'
+    );
+    console.warn(
+      `[chat] Respaldo automático activado tras fallo/timeout en ${PRIMARY_GEMINI_MODEL}: ${reason}`
+    );
+
+    // Respaldo automático inmediato: gemini-2.5-flash-lite -> gemini-2.0-flash
+    for (const fallbackModel of FALLBACK_GEMINI_MODELS) {
+      if (triedModels.has(fallbackModel)) continue;
+      triedModels.add(fallbackModel);
+
+      try {
+        const fallbackAttempt = await requestGeminiGenerate(
+          apiKey,
+          fallbackModel,
+          systemInstruction,
+          contents,
+          { ...options, timeoutMs: FALLBACK_GENERATE_TIMEOUT_MS }
+        );
+
+        if (fallbackAttempt.ok) {
+          console.info(`[chat] OK con modelo de respaldo: ${fallbackModel}`);
+          return { ...fallbackAttempt, model: fallbackModel };
+        }
+        lastAttempt = fallbackAttempt;
+      } catch (fbErr) {
+        lastAttempt = {
+          ok: false,
+          code: 'NETWORK',
+          errorMessage: sanitizeErrorText(
+            fbErr instanceof Error
+              ? fbErr.message
+              : 'Error en modelo de respaldo.'
+          ),
+        };
+      }
+    }
   }
-
-  if (cachedActiveModel === initialModel) {
-    cachedActiveModel = null;
-  }
-
-  let lastAttempt: GenerateAttemptFailure = initialAttempt;
 
   const shouldDiscover =
-    initialAttempt.status !== undefined &&
-    DISCOVERY_TRIGGER_STATUSES.has(initialAttempt.status);
+    lastAttempt.code === 'NETWORK' ||
+    (lastAttempt.status !== undefined &&
+      DISCOVERY_TRIGGER_STATUSES.has(lastAttempt.status));
 
   if (shouldDiscover) {
     const discoveredModels = await discoverActiveGeminiModels(apiKey, triedModels);
@@ -2751,16 +2963,14 @@ async function callGeminiApi(
         candidate,
         systemInstruction,
         contents,
-        options
+        { ...options, timeoutMs: FALLBACK_GENERATE_TIMEOUT_MS }
       );
 
       if (retryAttempt.ok) {
-        cachedActiveModel = candidate;
-        console.info(`[chat] OK con modelo: ${candidate}`);
+        console.info(`[chat] OK con modelo autodescubierto: ${candidate}`);
         return { ...retryAttempt, model: candidate };
-      } else {
-        lastAttempt = retryAttempt;
       }
+      lastAttempt = retryAttempt;
     }
   }
 
@@ -2774,6 +2984,7 @@ async function callGeminiApi(
 function buildConversationContents(body: ChatXireRequestBody): {
   contents: GeminiContent[];
   conversationText: string;
+  latestUserMessage: string;
 } {
   const rawList =
     Array.isArray(body.messages) && body.messages.length > 0
@@ -2784,6 +2995,7 @@ function buildConversationContents(body: ChatXireRequestBody): {
 
   const contents: GeminiContent[] = [];
   const textSnippets: string[] = [];
+  let latestUserMessage = '';
 
   for (const entry of rawList) {
     if (!entry) continue;
@@ -2798,6 +3010,9 @@ function buildConversationContents(body: ChatXireRequestBody): {
 
     textSnippets.push(trimmed);
     const role: 'user' | 'model' = entry.role === 'user' ? 'user' : 'model';
+    if (role === 'user') {
+      latestUserMessage = trimmed;
+    }
     if (contents.length === 0 && role === 'model') {
       continue;
     }
@@ -2812,6 +3027,7 @@ function buildConversationContents(body: ChatXireRequestBody): {
   const explicitMessage =
     typeof body.message === 'string' ? body.message.trim() : '';
   if (explicitMessage) {
+    latestUserMessage = explicitMessage;
     textSnippets.push(explicitMessage);
     const lastEntry = contents[contents.length - 1];
     if (lastEntry && lastEntry.role === 'user' && lastEntry.parts[0]?.text) {
@@ -2832,7 +3048,208 @@ function buildConversationContents(body: ChatXireRequestBody): {
   return {
     contents: trimmedContents,
     conversationText: textSnippets.slice(-MAX_HISTORY_MESSAGES).join(' '),
+    latestUserMessage,
   };
+}
+
+type InstantQuickQuestionKind = 'horarios' | 'ubicacion' | 'pagos' | 'envios';
+
+const INSTANT_QUICK_QUESTION_MAP: Record<string, InstantQuickQuestionKind> = {
+  'cuales son sus horarios de atencion': 'horarios',
+  'horarios de atencion': 'horarios',
+  horarios: 'horarios',
+  'donde estan ubicados': 'ubicacion',
+  ubicacion: 'ubicacion',
+  'ubicacion y maps': 'ubicacion',
+  'que metodos de pago aceptan': 'pagos',
+  'metodos de pago': 'pagos',
+  'medios de pago': 'pagos',
+  'tienen envio a domicilio o como entregan': 'envios',
+  'envios y entrega': 'envios',
+  'envios entrega': 'envios',
+};
+
+function detectInstantQuickQuestion(
+  message: string
+): InstantQuickQuestionKind | null {
+  const norm = normalizarTexto(message);
+  if (!norm) return null;
+  return INSTANT_QUICK_QUESTION_MAP[norm] ?? null;
+}
+
+const DIAS_SEMANA_SERVER: Record<number, string> = {
+  0: 'Domingo',
+  1: 'Lunes',
+  2: 'Martes',
+  3: 'Miércoles',
+  4: 'Jueves',
+  5: 'Viernes',
+  6: 'Sábado',
+};
+const DIAS_ORDEN_SERVER = [1, 2, 3, 4, 5, 6, 0];
+
+function formatHora12Server(hora24: string): string {
+  const match = hora24.trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return hora24;
+  const h24 = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isFinite(h24) || !Number.isFinite(m)) return hora24;
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+function formatHorariosEstructuradosServer(raw: unknown): string[] {
+  let list = raw;
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list) as unknown;
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const byDay = new Map<number, { abierto: boolean; apertura: string; cierre: string }>();
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    const dia = Number(rec.dia_semana);
+    if (!Number.isInteger(dia) || dia < 0 || dia > 6) continue;
+    byDay.set(dia, {
+      abierto: Boolean(rec.abierto),
+      apertura: typeof rec.apertura === 'string' ? rec.apertura : '09:00',
+      cierre: typeof rec.cierre === 'string' ? rec.cierre : '19:00',
+    });
+  }
+  if (byDay.size === 0) return [];
+  return DIAS_ORDEN_SERVER.map((dia) => {
+    const info = byDay.get(dia);
+    const nombre = DIAS_SEMANA_SERVER[dia] ?? '';
+    if (!info) return `${nombre}: Cerrado`;
+    return info.abierto
+      ? `${nombre}: ${formatHora12Server(info.apertura)} - ${formatHora12Server(info.cierre)}`
+      : `${nombre}: Cerrado`;
+  });
+}
+
+function buildInstantQuickReply(
+  kind: InstantQuickQuestionKind,
+  ctx: ChatXireContextInput
+): string {
+  const empresaNombre = ctx.empresaNombre?.trim() || 'nuestro negocio';
+  const giroMaestro = parseGiroMaestroServer(ctx.giro_maestro, ctx.giro);
+  const modulos = resolveModulosServer(ctx.modulos_activos, giroMaestro);
+  const mediosPago = resolveMediosPagoServer(ctx.medios_pago_digitales);
+  const asistente = ctx.asistente ?? {};
+  const cobro = ctx.datosCobro ?? {};
+
+  if (kind === 'horarios') {
+    const colHorarios = ctx.horarios?.trim() || asistente.horarios?.trim() || '';
+    const liveCorto = ctx.horarioEnVivo?.mensajeCorto?.trim() || '';
+    const desgloseClient = Array.isArray(ctx.horarioEnVivo?.desgloseDias)
+      ? ctx.horarioEnVivo.desgloseDias.map((d) => `• ${d.nombre}: ${d.textoHorario}`)
+      : [];
+    const desgloseServer =
+      desgloseClient.length > 0
+        ? desgloseClient
+        : formatHorariosEstructuradosServer(asistente.horarios_estructurados).map(
+            (l) => `• ${l}`
+          );
+
+    const parts: string[] = [];
+    if (liveCorto) {
+      parts.push(`🕒 ${liveCorto}`);
+    } else {
+      parts.push(`🕒 Horarios de atención de ${empresaNombre}:`);
+    }
+    if (colHorarios) {
+      parts.push(colHorarios);
+    }
+    if (desgloseServer.length > 0) {
+      parts.push(desgloseServer.join('\n'));
+    } else if (!colHorarios) {
+      parts.push(
+        '• Lunes a Sábado: 09:00 AM - 07:00 PM\n• Domingo: Cerrado'
+      );
+    }
+    return parts.join('\n\n');
+  }
+
+  if (kind === 'ubicacion') {
+    const direccion = ctx.direccion?.trim() || ctx.ubicacion?.trim() || '';
+    const mapsUrl = ctx.maps_url?.trim() || '';
+    if (direccion || mapsUrl) {
+      const lines = [`📍 Ubicación de ${empresaNombre}:`];
+      if (direccion && !/^https?:\/\//i.test(direccion)) {
+        lines.push(direccion);
+      }
+      const href = /^https?:\/\//i.test(mapsUrl)
+        ? mapsUrl
+        : /^https?:\/\//i.test(direccion)
+          ? direccion
+          : direccion
+            ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(direccion)}`
+            : '';
+      if (href) {
+        lines.push(`🗺️ Google Maps: ${href}`);
+      }
+      return lines.join('\n\n');
+    }
+    return `Aún no tenemos una dirección registrada en línea para ${empresaNombre}.${
+      ctx.whatsapp
+        ? ` Escríbenos por WhatsApp (${ctx.whatsapp}) y te enviamos la ubicación al instante.`
+        : ''
+    }`;
+  }
+
+  if (kind === 'pagos') {
+    const metodosActivos: string[] = [];
+    if (ctx.metodos_pago?.trim()) {
+      metodosActivos.push(ctx.metodos_pago.trim());
+    } else {
+      if (mediosPago.efectivo) metodosActivos.push('Efectivo');
+      if (mediosPago.transferencia_spei) {
+        metodosActivos.push('Transferencia bancaria (SPEI)');
+      }
+      if (mediosPago.tarjeta) metodosActivos.push('Tarjeta (débito/crédito)');
+      if (mediosPago.billetera_digital) {
+        metodosActivos.push('Billetera digital / CoDi');
+      }
+      if (metodosActivos.length === 0) {
+        metodosActivos.push('Efectivo', 'Transferencia bancaria (SPEI)');
+      }
+    }
+
+    const lines = [`💳 Métodos de pago en ${empresaNombre}: ${metodosActivos.join(', ')}.`];
+    const bankParts: string[] = [];
+    if (ctx.datos_transferencia?.trim()) {
+      bankParts.push(ctx.datos_transferencia.trim());
+    }
+    if (mediosPago.detalle_cuenta) {
+      bankParts.push(mediosPago.detalle_cuenta);
+    }
+    if (cobro.banco) bankParts.push(`Banco: ${cobro.banco}`);
+    if (cobro.titular) bankParts.push(`Titular: ${cobro.titular}`);
+    if (cobro.clabe) bankParts.push(`CLABE: ${cobro.clabe}`);
+
+    if (bankParts.length > 0) {
+      lines.push(`🏦 Datos para transferencia:\n${bankParts.map((p) => `• ${p}`).join('\n')}`);
+    }
+    return lines.join('\n\n');
+  }
+
+  // kind === 'envios'
+  const politica =
+    ctx.politica_envios?.trim() || asistente.detalles_envio?.trim() || '';
+  const tieneEnvio = Boolean(asistente.tiene_envio || modulos.delivery_envios);
+  if (tieneEnvio) {
+    return politica
+      ? `🚚 ¡Sí! Contamos con envío a domicilio (delivery) y recolección en mostrador.\n\n${politica}`
+      : '🚚 ¡Sí! Contamos con servicio de envío a domicilio (delivery) y también puedes pasar a recoger en mostrador.';
+  }
+  return politica
+    ? `🏬 Por ahora las entregas son directamente en sucursal/mostrador.\n\nℹ️ ${politica}`
+    : '🏬 Por ahora realizamos entregas directamente en nuestra sucursal/mostrador.';
 }
 
 export default async function handler(
@@ -2851,16 +3268,6 @@ export default async function handler(
     return;
   }
 
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    console.error('[chat] process.env.GEMINI_API_KEY no está configurada.');
-    sendJson(res, 503, {
-      ok: false,
-      error: 'GEMINI_API_KEY no configurada en el servidor.',
-    });
-    return;
-  }
-
   let body: ChatXireRequestBody;
   try {
     body = await readJsonBody(req);
@@ -2874,6 +3281,45 @@ export default async function handler(
   const supabaseCtx = createServerSupabaseClient();
 
   try {
+    // Respuesta instantánea (0 tokens) para botones rápidos de información del negocio
+    if (mode === 'chat') {
+      const { contents: preContents, latestUserMessage } =
+        buildConversationContents(body);
+      const instantKind = detectInstantQuickQuestion(latestUserMessage);
+
+      if (instantKind && preContents.length > 0) {
+        const empresaCtx = await hydrateContextFromSupabase(
+          supabaseCtx?.client ?? null,
+          rawContext,
+          body.empresaId,
+          body.slug,
+          mode,
+          { skipCatalogo: true }
+        );
+        const instantReply = buildInstantQuickReply(instantKind, empresaCtx);
+        sendJson(res, 200, {
+          ok: true,
+          mode: 'chat',
+          reply: instantReply,
+          action: null,
+          serverActionExecuted: false,
+          instant: true,
+          model: 'instant-0-tokens',
+        });
+        return;
+      }
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      console.error('[chat] process.env.GEMINI_API_KEY no está configurada.');
+      sendJson(res, 503, {
+        ok: false,
+        error: 'GEMINI_API_KEY no configurada en el servidor.',
+      });
+      return;
+    }
+
     const context = await hydrateContextFromSupabase(
       supabaseCtx?.client ?? null,
       rawContext,
@@ -2914,7 +3360,8 @@ export default async function handler(
       return;
     }
 
-    const { contents, conversationText } = buildConversationContents(body);
+    const { contents, conversationText, latestUserMessage } =
+      buildConversationContents(body);
     if (contents.length === 0) {
       sendJson(res, 400, {
         ok: false,
@@ -2925,7 +3372,8 @@ export default async function handler(
 
     const systemInstruction = buildChatSystemInstruction(
       context,
-      conversationText
+      conversationText,
+      latestUserMessage
     );
 
     const firstTurn = await callGeminiApi(apiKey, systemInstruction, contents, {

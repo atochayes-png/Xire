@@ -112,7 +112,7 @@ const STATIC_INFO_CHIP_IDS = new Set<AsistenteChipId>([
   'pagos',
   'envios',
 ]);
-const CHAT_FETCH_TIMEOUT_MS = 25_000;
+const CHAT_FETCH_TIMEOUT_MS = 29_000;
 
 function buildDownloadHref(
   url: string,
@@ -924,8 +924,8 @@ export function AsistenteChatWidget({
     const waMsg = `Hola, soy ${clienteNombre}. Confirmo mi folio #${folioFinal}: ${detalleTexto} (${formatearMonedaMXN(
       totalFinal
     )}), modalidad ${entregaLabel}${horaSuffix}, pago ${metodoLabel}${anticipoSugeridoTotal > 0
-        ? `, anticipo sugerido ${formatearMonedaMXN(anticipoSugeridoTotal)}`
-        : ''
+      ? `, anticipo sugerido ${formatearMonedaMXN(anticipoSugeridoTotal)}`
+      : ''
       }.`;
 
     if (onCatalogRefresh) {
@@ -1057,17 +1057,19 @@ export function AsistenteChatWidget({
       });
 
       const rawText = await response.text();
-      let data: {
+      type ChatApiResponse = {
         ok?: boolean;
         reply?: string;
         action?: XireActionPayload | null;
         serverActionExecuted?: boolean;
         ordenConfirmada?: AsistenteOrdenConfirmada | null;
+        instant?: boolean;
         error?: string;
-      } | null = null;
+      };
+      let data: ChatApiResponse | null = null;
 
       try {
-        data = JSON.parse(rawText) as typeof data;
+        data = JSON.parse(rawText) as ChatApiResponse;
       } catch {
         data = null;
       }
@@ -1328,8 +1330,8 @@ export function AsistenteChatWidget({
                           : undefined
                       }
                       className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-2xs ${isUser
-                          ? 'rounded-br-sm font-medium'
-                          : 'rounded-bl-sm border border-slate-200 bg-white text-slate-800'
+                        ? 'rounded-br-sm font-medium'
+                        : 'rounded-bl-sm border border-slate-200 bg-white text-slate-800'
                         }`}
                     >
                       <p className="whitespace-pre-line">{msg.text}</p>
@@ -1362,8 +1364,8 @@ export function AsistenteChatWidget({
                         <div className="mt-2.5 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px]">
                           <div
                             className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-bold ${msg.reply.horarioEnVivo.abiertoAhora
-                                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                : 'border-rose-200 bg-rose-50 text-rose-800'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border-rose-200 bg-rose-50 text-rose-800'
                               }`}
                           >
                             <Clock className="h-3.5 w-3.5 shrink-0" />
@@ -1377,8 +1379,8 @@ export function AsistenteChatWidget({
                                 <li
                                   key={d.dia_semana}
                                   className={`flex items-center justify-between gap-2 rounded-md px-2 py-1 ${esHoy
-                                      ? 'bg-white font-bold text-slate-900 shadow-2xs'
-                                      : 'text-slate-600'
+                                    ? 'bg-white font-bold text-slate-900 shadow-2xs'
+                                    : 'text-slate-600'
                                     }`}
                                 >
                                   <span>
@@ -1725,17 +1727,17 @@ export function AsistenteChatWidget({
                       {msg.reply?.prospectoConfirmado && (
                         <div
                           className={`mt-2.5 space-y-2 rounded-xl border p-3 text-[11px] text-slate-800 ${msg.reply.prospectoConfirmado.estadoCalificacion ===
-                              'calificado'
-                              ? 'border-emerald-200 bg-emerald-50/90'
-                              : 'border-sky-200 bg-sky-50/90'
+                            'calificado'
+                            ? 'border-emerald-200 bg-emerald-50/90'
+                            : 'border-sky-200 bg-sky-50/90'
                             }`}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span
                               className={`inline-flex items-center gap-1.5 font-bold ${msg.reply.prospectoConfirmado
-                                  .estadoCalificacion === 'calificado'
-                                  ? 'text-emerald-800'
-                                  : 'text-sky-800'
+                                .estadoCalificacion === 'calificado'
+                                ? 'text-emerald-800'
+                                : 'text-sky-800'
                                 }`}
                             >
                               <Flame className="h-4 w-4 text-amber-500" />
