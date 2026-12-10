@@ -344,6 +344,18 @@ function buildDirectWhatsAppHref(whatsapp: string, message: string): string {
   return `${base}?text=${encodeURIComponent(message)}`;
 }
 
+const TECHNICAL_ERROR_RE =
+  /\b(?:gemini|http\s*\d{3}|unavailable|resource_exhausted|quota|rate[\s_-]*limit|supabase|pgrst\d*|aborterror|timeout|econn|networkerror|fetch\s+failed|503|429|500|502|504)\b/i;
+
+function sanitizePublicChatNotice(raw?: string | null): string | null {
+  const clean = raw?.trim();
+  if (!clean) return null;
+  if (TECHNICAL_ERROR_RE.test(clean)) {
+    return null;
+  }
+  return clean;
+}
+
 export function AsistenteChatWidget({
   empresaId,
   slug,
@@ -527,12 +539,16 @@ export function AsistenteChatWidget({
       | 'citaConfirmada'
       | 'prospectoConfirmado'
       | 'actionError'
+      | 'suggestWhatsApp'
+      | 'whatsappButtonLabel'
     >
   > {
     if (!isSupabaseConfigured) {
       return {
         actionError:
-          'La conexión con Supabase no está disponible para guardar automáticamente.',
+          'En este momento no pudimos guardar tu registro automáticamente. Puedes enviarlo directo por WhatsApp.',
+        suggestWhatsApp: true,
+        whatsappButtonLabel: 'Enviar mi pedido por WhatsApp',
       };
     }
 
@@ -634,8 +650,12 @@ export function AsistenteChatWidget({
           });
 
         if (insertProsErr) {
+          console.error('[chat] Error registrando prospecto:', insertProsErr);
           return {
-            actionError: `No se pudo registrar tu solicitud automáticamente: ${insertProsErr.message}`,
+            actionError:
+              'No pudimos registrar tu solicitud automáticamente en este momento. Con gusto te atendemos directo por WhatsApp.',
+            suggestWhatsApp: true,
+            whatsappButtonLabel: 'Continuar por WhatsApp',
           };
         }
       }
@@ -757,8 +777,12 @@ export function AsistenteChatWidget({
       );
 
       if (rpcErr) {
+        console.error('[chat] Error registrando cita vía RPC:', rpcErr);
         return {
-          actionError: `No se pudo registrar la cita automáticamente: ${rpcErr.message}`,
+          actionError:
+            'No pudimos apartar tu cita automáticamente en este momento. Confírmala directo por WhatsApp.',
+          suggestWhatsApp: true,
+          whatsappButtonLabel: 'Confirmar cita por WhatsApp',
         };
       }
 
@@ -768,11 +792,14 @@ export function AsistenteChatWidget({
       >;
       if (resObj.ok !== true) {
         void fetchCitasOcupadas();
+        const safeRpcMsg =
+          typeof resObj.error === 'string'
+            ? sanitizePublicChatNotice(resObj.error)
+            : null;
         return {
           actionError:
-            typeof resObj.error === 'string'
-              ? resObj.error
-              : 'Ese horario ya está ocupado. Elige otro horario disponible.',
+            safeRpcMsg ??
+            'Ese horario ya está ocupado. Elige otro horario disponible.',
         };
       }
 
@@ -889,8 +916,12 @@ export function AsistenteChatWidget({
     );
 
     if (ordenErr) {
+      console.error('[chat] Error registrando orden:', ordenErr);
       return {
-        actionError: `No se pudo registrar el pedido automáticamente: ${ordenErr.message}`,
+        actionError:
+          'No pudimos registrar tu pedido automáticamente en este momento. Envíalo directo por WhatsApp y te atendemos de inmediato.',
+        suggestWhatsApp: true,
+        whatsappButtonLabel: 'Enviar mi pedido por WhatsApp',
       };
     }
 
@@ -1034,6 +1065,7 @@ export function AsistenteChatWidget({
           mode: 'chat',
           empresaId,
           slug,
+          ...(chipId ? { chipId } : {}),
           message: clean,
           messages: historialCompleto,
           history: historialCompleto,
@@ -1125,26 +1157,19 @@ export function AsistenteChatWidget({
           bodyPreview: rawText.slice(0, 300),
         });
         reply = {
-          text: 'Tuvimos un problema momentáneo de conexión con nuestro asistente. Por favor intenta enviar tu mensaje nuevamente en unos segundos o escríbenos directo por WhatsApp.',
-          actionError:
-            data?.error ||
-            `No se pudo completar la respuesta del servidor (HTTP ${response.status}).`,
+          text: '¡Hola! En este momento estamos atendiendo muchas consultas por aquí, pero con gusto te atendemos de inmediato y tomamos tu pedido directo por WhatsApp.',
           suggestWhatsApp: true,
           whatsappContextHint: clean,
+          whatsappButtonLabel: 'Enviar mi pedido por WhatsApp',
         };
       }
     } catch (err) {
       console.error('[chat] Error de red/timeout al llamar a POST /api/chat:', err);
       reply = {
-        text: 'No pudimos conectar con el asistente en este momento. Verifica tu conexión e intenta enviar tu mensaje de nuevo, o contáctanos directo por WhatsApp.',
-        actionError:
-          err instanceof Error
-            ? err.name === 'AbortError'
-              ? 'Tiempo de espera agotado al conectar con el asistente.'
-              : err.message
-            : 'Error de conexión con /api/chat.',
+        text: '¡Hola! Tuvimos una breve interrupción al conectar con el asistente, pero con gusto te atendemos al momento y recibimos tu pedido directo por WhatsApp.',
         suggestWhatsApp: true,
         whatsappContextHint: clean,
+        whatsappButtonLabel: 'Enviar mi pedido por WhatsApp',
       };
     } finally {
       window.clearTimeout(timeoutId);
@@ -1790,13 +1815,43 @@ export function AsistenteChatWidget({
                         </div>
                       )}
 
-                      {/* Error de ejecución automática si aplica */}
-                      {msg.reply?.actionError && (
-                        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                          <span>{msg.reply.actionError}</span>
-                        </div>
-                      )}
+                      {/* Aviso amable de ejecución automática si aplica (sin detalles técnicos) */}
+                      {(() => {
+                        const safeNotice = sanitizePublicChatNotice(
+                          msg.reply?.actionError
+                        );
+                        if (!safeNotice) return null;
+                        return (
+                          <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            <span>{safeNotice}</span>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Botón directo a WhatsApp cuando el asistente sugiere atención humana o respaldo */}
+                      {msg.reply?.suggestWhatsApp &&
+                        !msg.reply.ordenConfirmada &&
+                        !msg.reply.citaConfirmada &&
+                        !msg.reply.prospectoConfirmado && (
+                          <a
+                            href={buildAsistenteWhatsAppUrl(
+                              empresaNombre,
+                              nombreAsistente,
+                              identidad.whatsapp,
+                              msg.reply.whatsappContextHint
+                                ? [msg.reply.whatsappContextHint]
+                                : userQueries
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            {msg.reply.whatsappButtonLabel ||
+                              'Enviar mi pedido por WhatsApp'}
+                          </a>
+                        )}
                     </div>
                   </div>
 

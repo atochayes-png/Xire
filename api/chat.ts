@@ -190,14 +190,15 @@ interface ChatXireRequestBody {
   mode?: 'chat' | 'generar_prompt';
   empresaId?: string;
   slug?: string;
+  chipId?: string;
   message?: string;
   messages?: ChatHistoryEntry[];
   history?: ChatHistoryEntry[];
   context?: ChatXireContextInput;
 }
 
-const PRIMARY_GEMINI_MODEL = 'gemini-2.5-flash';
-const FALLBACK_GEMINI_MODELS = [
+const GEMINI_MODEL_FALLBACK_CHAIN = [
+  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.0-flash',
 ] as const;
@@ -206,8 +207,8 @@ const GEMINI_MODELS_ENDPOINT =
 const DISCOVERY_TRIGGER_STATUSES = new Set([
   400, 404, 429, 500, 502, 503, 504,
 ]);
-const PRIMARY_GENERATE_TIMEOUT_MS = 8_000;
-const FALLBACK_GENERATE_TIMEOUT_MS = 9_000;
+const GEMINI_REQUEST_TIMEOUT_MS = 8_000;
+const GEMINI_TOTAL_BUDGET_MS = 24_500;
 const DISCOVER_TIMEOUT_MS = 3_500;
 const SUPABASE_FETCH_TIMEOUT_MS = 4_500;
 const MAX_DISCOVERY_RETRIES = 2;
@@ -2722,7 +2723,7 @@ async function requestGeminiGenerate(
 ): Promise<GenerateAttemptResult> {
   const maxOutputTokens = options.maxOutputTokens ?? 800;
   const useThinkingConfig = options.useThinkingConfig ?? true;
-  const timeoutMs = options.timeoutMs ?? PRIMARY_GENERATE_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? GEMINI_REQUEST_TIMEOUT_MS;
   const startedAt = Date.now();
   const endpoint = `${GEMINI_MODELS_ENDPOINT}/${model}:generateContent?key=${apiKey}`;
   const controller = new AbortController();
@@ -2874,79 +2875,73 @@ async function callGeminiApi(
   contents: GeminiContent[],
   options: { maxOutputTokens?: number; tools?: unknown[] } = {}
 ): Promise<GenerateAttemptSuccess & { model: string }> {
-  const triedModels = new Set<string>([PRIMARY_GEMINI_MODEL]);
+  const startedAt = Date.now();
+  const triedModels = new Set<string>();
   let lastAttempt: GenerateAttemptFailure = {
     ok: false,
     code: 'UPSTREAM',
-    errorMessage: 'No se pudo obtener respuesta de Gemini.',
+    errorMessage: 'No se pudo obtener respuesta del asistente.',
   };
 
-  // Intento principal con gemini-2.5-flash (límite 8s + try/catch anti-503)
-  try {
-    const primaryAttempt = await requestGeminiGenerate(
-      apiKey,
-      PRIMARY_GEMINI_MODEL,
-      systemInstruction,
-      contents,
-      { ...options, timeoutMs: PRIMARY_GENERATE_TIMEOUT_MS }
-    );
+  // Fallback silencioso en el mismo request: gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-2.0-flash
+  for (const model of GEMINI_MODEL_FALLBACK_CHAIN) {
+    if (triedModels.has(model)) continue;
+    triedModels.add(model);
 
-    if (primaryAttempt.ok) {
-      console.info(`[chat] OK con modelo principal: ${PRIMARY_GEMINI_MODEL}`);
-      return { ...primaryAttempt, model: PRIMARY_GEMINI_MODEL };
-    }
+    const remainingMs = GEMINI_TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (remainingMs <= 1_000) break;
+    const timeoutMs = Math.min(GEMINI_REQUEST_TIMEOUT_MS, remainingMs);
 
-    lastAttempt = primaryAttempt;
-    throw new GeminiUpstreamError(
-      primaryAttempt.errorMessage,
-      primaryAttempt.code,
-      primaryAttempt.status
-    );
-  } catch (primaryErr) {
-    const reason = sanitizeErrorText(
-      primaryErr instanceof Error ? primaryErr.message : 'Error desconocido'
-    );
-    console.warn(
-      `[chat] Respaldo automático activado tras fallo/timeout en ${PRIMARY_GEMINI_MODEL}: ${reason}`
-    );
+    try {
+      const attempt = await requestGeminiGenerate(
+        apiKey,
+        model,
+        systemInstruction,
+        contents,
+        { ...options, timeoutMs }
+      );
 
-    // Respaldo automático inmediato: gemini-2.5-flash-lite -> gemini-2.0-flash
-    for (const fallbackModel of FALLBACK_GEMINI_MODELS) {
-      if (triedModels.has(fallbackModel)) continue;
-      triedModels.add(fallbackModel);
+      if (attempt.ok) {
+        console.info(`[chat] OK con modelo: ${model}`);
+        return { ...attempt, model };
+      }
 
-      try {
-        const fallbackAttempt = await requestGeminiGenerate(
-          apiKey,
-          fallbackModel,
-          systemInstruction,
-          contents,
-          { ...options, timeoutMs: FALLBACK_GENERATE_TIMEOUT_MS }
-        );
-
-        if (fallbackAttempt.ok) {
-          console.info(`[chat] OK con modelo de respaldo: ${fallbackModel}`);
-          return { ...fallbackAttempt, model: fallbackModel };
-        }
-        lastAttempt = fallbackAttempt;
-      } catch (fbErr) {
+      lastAttempt = attempt;
+      throw new GeminiUpstreamError(
+        attempt.errorMessage,
+        attempt.code,
+        attempt.status
+      );
+    } catch (err) {
+      if (err instanceof GeminiUpstreamError) {
+        lastAttempt = {
+          ok: false,
+          status: err.httpStatus,
+          code: err.code,
+          errorMessage: err.message,
+        };
+      } else {
         lastAttempt = {
           ok: false,
           code: 'NETWORK',
           errorMessage: sanitizeErrorText(
-            fbErr instanceof Error
-              ? fbErr.message
-              : 'Error en modelo de respaldo.'
+            err instanceof Error ? err.message : 'Error de red con Gemini.'
           ),
         };
       }
+
+      console.warn(
+        `[chat] Fallo silencioso en modelo ${model} (status=${lastAttempt.status ?? lastAttempt.code}), intentando siguiente modelo: ${sanitizeErrorText(lastAttempt.errorMessage)}`
+      );
     }
   }
 
+  const remainingForDiscovery = GEMINI_TOTAL_BUDGET_MS - (Date.now() - startedAt);
   const shouldDiscover =
-    lastAttempt.code === 'NETWORK' ||
-    (lastAttempt.status !== undefined &&
-      DISCOVERY_TRIGGER_STATUSES.has(lastAttempt.status));
+    remainingForDiscovery > 4_000 &&
+    (lastAttempt.code === 'NETWORK' ||
+      (lastAttempt.status !== undefined &&
+        DISCOVERY_TRIGGER_STATUSES.has(lastAttempt.status)));
 
   if (shouldDiscover) {
     const discoveredModels = await discoverActiveGeminiModels(apiKey, triedModels);
@@ -2957,20 +2952,39 @@ async function callGeminiApi(
     }
 
     for (const candidate of discoveredModels.slice(0, MAX_DISCOVERY_RETRIES)) {
-      triedModels.add(candidate);
-      const retryAttempt: GenerateAttemptResult = await requestGeminiGenerate(
-        apiKey,
-        candidate,
-        systemInstruction,
-        contents,
-        { ...options, timeoutMs: FALLBACK_GENERATE_TIMEOUT_MS }
-      );
+      const candidateRemaining =
+        GEMINI_TOTAL_BUDGET_MS - (Date.now() - startedAt);
+      if (candidateRemaining <= 1_500) break;
 
-      if (retryAttempt.ok) {
-        console.info(`[chat] OK con modelo autodescubierto: ${candidate}`);
-        return { ...retryAttempt, model: candidate };
+      triedModels.add(candidate);
+      try {
+        const retryAttempt = await requestGeminiGenerate(
+          apiKey,
+          candidate,
+          systemInstruction,
+          contents,
+          {
+            ...options,
+            timeoutMs: Math.min(GEMINI_REQUEST_TIMEOUT_MS, candidateRemaining),
+          }
+        );
+
+        if (retryAttempt.ok) {
+          console.info(`[chat] OK con modelo autodescubierto: ${candidate}`);
+          return { ...retryAttempt, model: candidate };
+        }
+        lastAttempt = retryAttempt;
+      } catch (err) {
+        lastAttempt = {
+          ok: false,
+          code: 'NETWORK',
+          errorMessage: sanitizeErrorText(
+            err instanceof Error
+              ? err.message
+              : 'Error en modelo autodescubierto.'
+          ),
+        };
       }
-      lastAttempt = retryAttempt;
     }
   }
 
@@ -3055,23 +3069,62 @@ function buildConversationContents(body: ChatXireRequestBody): {
 type InstantQuickQuestionKind = 'horarios' | 'ubicacion' | 'pagos' | 'envios';
 
 const INSTANT_QUICK_QUESTION_MAP: Record<string, InstantQuickQuestionKind> = {
-  'cuales son sus horarios de atencion': 'horarios',
-  'horarios de atencion': 'horarios',
   horarios: 'horarios',
-  'donde estan ubicados': 'ubicacion',
+  horario: 'horarios',
+  'horarios de atencion': 'horarios',
+  'horario de atencion': 'horarios',
+  'cuales son sus horarios de atencion': 'horarios',
+  'cuales son sus horarios': 'horarios',
+  'cual es su horario': 'horarios',
+  'que horario tienen': 'horarios',
+  'que horarios tienen': 'horarios',
+  'a que hora abren': 'horarios',
+  'a que hora cierran': 'horarios',
   ubicacion: 'ubicacion',
   'ubicacion y maps': 'ubicacion',
-  'que metodos de pago aceptan': 'pagos',
+  'donde estan ubicados': 'ubicacion',
+  'donde estan': 'ubicacion',
+  'donde se ubican': 'ubicacion',
+  'donde se encuentran': 'ubicacion',
+  'donde quedan': 'ubicacion',
+  direccion: 'ubicacion',
+  'como llegar': 'ubicacion',
+  pagos: 'pagos',
+  pago: 'pagos',
   'metodos de pago': 'pagos',
   'medios de pago': 'pagos',
-  'tienen envio a domicilio o como entregan': 'envios',
+  'formas de pago': 'pagos',
+  'que metodos de pago aceptan': 'pagos',
+  'que medios de pago aceptan': 'pagos',
+  'que formas de pago aceptan': 'pagos',
+  'como puedo pagar': 'pagos',
+  'datos bancarios': 'pagos',
+  'datos para transferencia': 'pagos',
+  envios: 'envios',
+  envio: 'envios',
   'envios y entrega': 'envios',
   'envios entrega': 'envios',
+  'envios a domicilio': 'envios',
+  'envio a domicilio': 'envios',
+  'tienen envio a domicilio o como entregan': 'envios',
+  'tienen envio': 'envios',
+  'tienen envios': 'envios',
+  'hacen envios': 'envios',
+  'politica de envios': 'envios',
 };
 
 function detectInstantQuickQuestion(
-  message: string
+  message: string,
+  chipId?: string
 ): InstantQuickQuestionKind | null {
+  if (
+    chipId === 'horarios' ||
+    chipId === 'ubicacion' ||
+    chipId === 'pagos' ||
+    chipId === 'envios'
+  ) {
+    return chipId;
+  }
   const norm = normalizarTexto(message);
   if (!norm) return null;
   return INSTANT_QUICK_QUESTION_MAP[norm] ?? null;
@@ -3145,16 +3198,15 @@ function buildInstantQuickReply(
 
   if (kind === 'horarios') {
     const colHorarios = ctx.horarios?.trim() || asistente.horarios?.trim() || '';
-    const liveCorto = ctx.horarioEnVivo?.mensajeCorto?.trim() || '';
+    const desgloseFromDb = formatHorariosEstructuradosServer(
+      asistente.horarios_estructurados
+    ).map((l) => `• ${l}`);
     const desgloseClient = Array.isArray(ctx.horarioEnVivo?.desgloseDias)
       ? ctx.horarioEnVivo.desgloseDias.map((d) => `• ${d.nombre}: ${d.textoHorario}`)
       : [];
     const desgloseServer =
-      desgloseClient.length > 0
-        ? desgloseClient
-        : formatHorariosEstructuradosServer(asistente.horarios_estructurados).map(
-            (l) => `• ${l}`
-          );
+      desgloseFromDb.length > 0 ? desgloseFromDb : desgloseClient;
+    const liveCorto = ctx.horarioEnVivo?.mensajeCorto?.trim() || '';
 
     const parts: string[] = [];
     if (liveCorto) {
@@ -3285,9 +3337,12 @@ export default async function handler(
     if (mode === 'chat') {
       const { contents: preContents, latestUserMessage } =
         buildConversationContents(body);
-      const instantKind = detectInstantQuickQuestion(latestUserMessage);
+      const instantKind = detectInstantQuickQuestion(
+        latestUserMessage,
+        body.chipId
+      );
 
-      if (instantKind && preContents.length > 0) {
+      if (instantKind && (preContents.length > 0 || body.chipId)) {
         const empresaCtx = await hydrateContextFromSupabase(
           supabaseCtx?.client ?? null,
           rawContext,
@@ -3315,7 +3370,8 @@ export default async function handler(
       console.error('[chat] process.env.GEMINI_API_KEY no está configurada.');
       sendJson(res, 503, {
         ok: false,
-        error: 'GEMINI_API_KEY no configurada en el servidor.',
+        error:
+          'El asistente no está disponible en este momento. Contáctanos directo por WhatsApp.',
       });
       return;
     }
@@ -3465,8 +3521,6 @@ export default async function handler(
       err instanceof Error ? err.message : 'Error consultando Gemini.';
     const msg = sanitizeErrorText(rawMsg);
     const isQuota = err instanceof GeminiUpstreamError && err.code === 'QUOTA';
-    const isNetwork =
-      err instanceof GeminiUpstreamError && err.code === 'NETWORK';
     const statusCode = isQuota ? 429 : 503;
 
     console.error('[chat] Error al procesar la petición:', msg);
@@ -3477,10 +3531,8 @@ export default async function handler(
       action: null,
       prompt: null,
       error: isQuota
-        ? 'Límite temporal de consultas de IA alcanzado. Intenta de nuevo en unos segundos.'
-        : isNetwork
-          ? 'No fue posible conectar con el servicio de IA. Verifica tu conexión e intenta nuevamente.'
-          : msg,
+        ? 'En este momento estamos recibiendo muchas consultas. Por favor intenta de nuevo en unos segundos o envíanos tu pedido directo por WhatsApp.'
+        : 'El asistente no está disponible momentáneamente. Por favor envíanos tu pedido o consulta directo por WhatsApp.',
     });
   }
 }

@@ -250,6 +250,7 @@ export interface AsistenteReply {
   mediosPago?: MediosPagoDigitales;
   suggestWhatsApp?: boolean;
   whatsappContextHint?: string;
+  whatsappButtonLabel?: string;
   action?: XireActionPayload | null;
   ordenConfirmada?: AsistenteOrdenConfirmada;
   citaConfirmada?: AsistenteCitaConfirmada;
