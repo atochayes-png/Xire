@@ -179,7 +179,9 @@ export function PosTactil({
   }, [itemsDisponibles]);
 
   const [categoriaActiva, setCategoriaActiva] = useState<string>('Todas');
+  const [subcategoriaActiva, setSubcategoriaActiva] = useState<string>('Todas');
   const [searchTerm, setSearchTerm] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState<number>(48);
   const [ticket, setTicket] = useState<Record<string, PosTicketLine>>({});
   const [quickSelect, setQuickSelect] = useState<QuickSelectState | null>(null);
 
@@ -211,26 +213,68 @@ export function PosTactil({
     ? categoriaActiva
     : 'Todas';
 
+  const itemsEnCategoria = useMemo(() => {
+    if (effectiveCategoria === 'Todas') return itemsDisponibles;
+    return itemsDisponibles.filter(
+      (item) => (item.categoria?.trim() || 'General') === effectiveCategoria
+    );
+  }, [effectiveCategoria, itemsDisponibles]);
+
+  const subcategoriasConConteo = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of itemsEnCategoria) {
+      const sub = item.subcategoria?.trim();
+      if (!sub) continue;
+      counts.set(sub, (counts.get(sub) ?? 0) + 1);
+    }
+    if (counts.size === 0) return [];
+    const sorted = Array.from(counts.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0])
+    );
+    return [
+      { nombre: 'Todas', count: itemsEnCategoria.length },
+      ...sorted.map(([nombre, count]) => ({ nombre, count })),
+    ];
+  }, [itemsEnCategoria]);
+
+  const effectiveSubcategoria = subcategoriasConConteo.some(
+    (s) => s.nombre === subcategoriaActiva
+  )
+    ? subcategoriaActiva
+    : 'Todas';
+
   const effectiveMedioPago = mediosDisponibles.includes(medioPago)
     ? medioPago
     : mediosDisponibles[0];
 
   const itemsVisibles = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return itemsDisponibles.filter((item) => {
+    return itemsEnCategoria.filter((item) => {
       const cat = item.categoria?.trim() || 'General';
-      if (effectiveCategoria !== 'Todas' && cat !== effectiveCategoria) {
+      const sub = item.subcategoria?.trim() || '';
+      if (effectiveSubcategoria !== 'Todas' && sub !== effectiveSubcategoria) {
         return false;
       }
       if (!q) return true;
       return (
         item.nombre.toLowerCase().includes(q) ||
         cat.toLowerCase().includes(q) ||
+        sub.toLowerCase().includes(q) ||
+        (item.codigo_sku?.toLowerCase().includes(q) ?? false) ||
         (item.descripcion?.toLowerCase().includes(q) ?? false) ||
         (item.descripcion_ia?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [effectiveCategoria, itemsDisponibles, searchTerm]);
+  }, [effectiveSubcategoria, itemsEnCategoria, searchTerm]);
+
+  const itemsPaginados = useMemo(
+    () => itemsVisibles.slice(0, visibleLimit),
+    [itemsVisibles, visibleLimit]
+  );
+  const itemsRestantes = Math.max(
+    0,
+    itemsVisibles.length - itemsPaginados.length
+  );
 
   const ticketLines = useMemo(
     () => Object.values(ticket).filter((line) => line.cantidad > 0),
@@ -686,7 +730,7 @@ export function PosTactil({
     onOrderCreated?.(createdOrden, folioTicket);
   }
 
-  const mostrarBarraBusqueda = giroMaestro === 'comercio';
+  const mostrarBarraBusqueda = itemsDisponibles.length > 0;
   const showCuentaReceptora =
     effectiveMedioPago === 'transferencia_spei' ||
     effectiveMedioPago === 'billetera_digital';
@@ -695,15 +739,18 @@ export function PosTactil({
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Columna Izquierda: Categorías táctiles y cuadrícula de botones clicables */}
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 lg:col-span-7">
-        {/* Búsqueda rápida opcional para Comercio (catálogos extensos) */}
+        {/* Búsqueda rápida por nombre, categoría, subcategoría o código SKU */}
         {mostrarBarraBusqueda && (
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar rápido por nombre, categoría o clave..."
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setVisibleLimit(48);
+              }}
+              placeholder="Buscar rápido por nombre, categoría, subcategoría o SKU..."
               className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-2.5 pr-4 pl-10 text-sm text-slate-900 outline-none focus:border-sky-500 focus:bg-white focus:ring-2 focus:ring-sky-500/20"
             />
           </div>
@@ -711,39 +758,89 @@ export function PosTactil({
 
         {/* Pestañas superiores grandes de Categorías */}
         {categoriasConConteo.length > 0 && (
-          <div
-            role="tablist"
-            aria-label="Categorías del catálogo"
-            className="flex gap-2 overflow-x-auto pb-1"
-          >
-            {categoriasConConteo.map((cat) => {
-              const isSelected = effectiveCategoria === cat.nombre;
-              return (
-                <button
-                  key={cat.nombre}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => setCategoriaActiva(cat.nombre)}
-                  className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 rounded-2xl border px-4 py-2.5 text-sm font-bold transition active:scale-[0.98] ${
-                    isSelected
-                      ? 'btn-brand-primary border-transparent shadow-xs'
-                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100'
-                  }`}
-                >
-                  <span>{cat.nombre}</span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+          <div className="space-y-2">
+            <div
+              role="tablist"
+              aria-label="Categorías del catálogo"
+              className="flex gap-2 overflow-x-auto pb-1"
+            >
+              {categoriasConConteo.map((cat) => {
+                const isSelected = effectiveCategoria === cat.nombre;
+                return (
+                  <button
+                    key={cat.nombre}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => {
+                      setCategoriaActiva(cat.nombre);
+                      setSubcategoriaActiva('Todas');
+                      setVisibleLimit(48);
+                    }}
+                    className={`inline-flex min-h-[46px] shrink-0 items-center gap-2 rounded-2xl border px-4 py-2.5 text-sm font-bold transition active:scale-[0.98] ${
                       isSelected
-                        ? 'bg-white/20 text-white'
-                        : 'bg-white text-slate-600'
+                        ? 'btn-brand-primary border-transparent shadow-xs'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100'
                     }`}
                   >
-                    {cat.count}
-                  </span>
-                </button>
-              );
-            })}
+                    <span>{cat.nombre}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                        isSelected
+                          ? 'bg-white/20 text-white'
+                          : 'bg-white text-slate-600'
+                      }`}
+                    >
+                      {cat.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Segunda fila dinámica de Subcategorías (se oculta si la categoría no tiene subcategorías) */}
+            {subcategoriasConConteo.length > 0 && (
+              <div
+                role="tablist"
+                aria-label="Subcategorías disponibles"
+                className="flex gap-1.5 overflow-x-auto pb-1"
+              >
+                {subcategoriasConConteo.map((sub) => {
+                  const isSubSelected = effectiveSubcategoria === sub.nombre;
+                  return (
+                    <button
+                      key={sub.nombre}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSubSelected}
+                      onClick={() => {
+                        setSubcategoriaActiva(sub.nombre);
+                        setVisibleLimit(48);
+                      }}
+                      style={
+                        isSubSelected
+                          ? {
+                              borderColor: 'var(--brand-accent)',
+                              backgroundColor: 'var(--brand-accent-soft)',
+                              color: 'var(--brand-primary)',
+                            }
+                          : undefined
+                      }
+                      className={`inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition active:scale-[0.98] ${
+                        isSubSelected
+                          ? 'shadow-2xs'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{sub.nombre}</span>
+                      <span className="rounded-full bg-slate-100 px-1.5 py-0.2 text-[10px] font-bold text-slate-700">
+                        {sub.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -980,93 +1077,122 @@ export function PosTactil({
             No se encontraron artículos en esta categoría o búsqueda.
           </p>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {itemsVisibles.map((item) => {
-              const qtyTicket = getQtyInTicketForItem(item.id);
-              const controlaInv = isControlarInventarioItem(item);
-              const stockNum =
-                item.stock_actual !== null && item.stock_actual !== undefined
-                  ? Number(item.stock_actual)
-                  : null;
-              const mostrarBadgeStock =
-                stockNum !== null && (controlaInv || stockNum > 0);
-              const sinStock = controlaInv && (stockNum ?? 0) <= 0;
-              const stockBajo =
-                mostrarBadgeStock &&
-                !sinStock &&
-                (stockNum ?? 0) <= getStockMinimoItem(item);
-              const unidad = getUnidadMedidaItem(item);
-              const { precioBase, tieneVariantes } =
-                getPrecioYVariantesItem(item);
-              const isSelectedCard = quickSelect?.item.id === item.id;
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {itemsPaginados.map((item) => {
+                const qtyTicket = getQtyInTicketForItem(item.id);
+                const controlaInv = isControlarInventarioItem(item);
+                const stockNum =
+                  item.stock_actual !== null && item.stock_actual !== undefined
+                    ? Number(item.stock_actual)
+                    : null;
+                const mostrarBadgeStock =
+                  stockNum !== null && (controlaInv || stockNum > 0);
+                const sinStock = controlaInv && (stockNum ?? 0) <= 0;
+                const stockBajo =
+                  mostrarBadgeStock &&
+                  !sinStock &&
+                  (stockNum ?? 0) <= getStockMinimoItem(item);
+                const unidad = getUnidadMedidaItem(item);
+                const subcat = item.subcategoria?.trim();
+                const sku = item.codigo_sku?.trim();
+                const { precioBase, tieneVariantes } =
+                  getPrecioYVariantesItem(item);
+                const isSelectedCard = quickSelect?.item.id === item.id;
 
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={sinStock || !canOperate}
-                  onClick={() => handleOpenQuickSelect(item)}
-                  style={
-                    isSelectedCard || (!sinStock && qtyTicket > 0)
-                      ? {
-                          borderColor: 'var(--brand-accent)',
-                          backgroundColor: 'var(--brand-accent-soft)',
-                        }
-                      : undefined
-                  }
-                  className={`group flex min-h-[116px] flex-col justify-between rounded-2xl border-2 p-3.5 text-left transition active:scale-[0.98] ${
-                    sinStock
-                      ? 'cursor-not-allowed border-slate-200 bg-slate-50 opacity-55'
-                      : isSelectedCard || qtyTicket > 0
-                        ? 'shadow-xs'
-                        : 'border-slate-200 bg-white hover:border-slate-400 hover:bg-slate-50/70'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="line-clamp-2 text-sm font-bold leading-snug text-slate-900">
-                        {item.nombre}
-                      </p>
-                      <p className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
-                        {item.categoria?.trim() || 'General'} · {unidad}
-                      </p>
-                    </div>
-                    {qtyTicket > 0 && (
-                      <span className="btn-brand-accent inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full px-2 text-xs font-extrabold shadow-2xs">
-                        {qtyTicket}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mt-3 flex items-end justify-between gap-2">
-                    <div>
-                      {tieneVariantes && (
-                        <span className="block text-[10px] font-semibold uppercase text-slate-500">
-                          Desde
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    disabled={sinStock || !canOperate}
+                    onClick={() => handleOpenQuickSelect(item)}
+                    style={
+                      isSelectedCard || (!sinStock && qtyTicket > 0)
+                        ? {
+                            borderColor: 'var(--brand-accent)',
+                            backgroundColor: 'var(--brand-accent-soft)',
+                          }
+                        : undefined
+                    }
+                    className={`group flex min-h-[116px] flex-col justify-between rounded-2xl border-2 p-3.5 text-left transition active:scale-[0.98] ${
+                      sinStock
+                        ? 'cursor-not-allowed border-slate-200 bg-slate-50 opacity-55'
+                        : isSelectedCard || qtyTicket > 0
+                          ? 'shadow-xs'
+                          : 'border-slate-200 bg-white hover:border-slate-400 hover:bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="line-clamp-2 text-sm font-bold leading-snug text-slate-900">
+                          {item.nombre}
+                        </p>
+                        <p className="mt-0.5 truncate text-[11px] font-medium text-slate-500">
+                          {item.categoria?.trim() || 'General'}
+                          {subcat ? ` · ${subcat}` : ''}
+                          {` · ${unidad}`}
+                        </p>
+                        {sku && (
+                          <span className="mt-1 inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                            SKU: {sku}
+                          </span>
+                        )}
+                      </div>
+                      {qtyTicket > 0 && (
+                        <span className="btn-brand-accent inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-full px-2 text-xs font-extrabold shadow-2xs">
+                          {qtyTicket}
                         </span>
                       )}
-                      <span className="text-base font-extrabold text-slate-900">
-                        {formatearMonedaMXN(precioBase)}
-                      </span>
                     </div>
 
-                    {mostrarBadgeStock && (
-                      <span
-                        className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
-                          sinStock
-                            ? 'bg-rose-100 text-rose-700'
-                            : stockBajo
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-emerald-50 text-emerald-700'
-                        }`}
-                      >
-                        {sinStock ? 'Agotado' : `${stockNum} ${unidad}`}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
+                    <div className="mt-3 flex items-end justify-between gap-2">
+                      <div>
+                        {tieneVariantes && (
+                          <span className="block text-[10px] font-semibold uppercase text-slate-500">
+                            Desde
+                          </span>
+                        )}
+                        <span className="text-base font-extrabold text-slate-900">
+                          {formatearMonedaMXN(precioBase)}
+                        </span>
+                      </div>
+
+                      {mostrarBadgeStock && (
+                        <span
+                          className={`rounded-lg px-2 py-0.5 text-[11px] font-bold ${
+                            sinStock
+                              ? 'bg-rose-100 text-rose-700'
+                              : stockBajo
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {sinStock ? 'Agotado' : `${stockNum} ${unidad}`}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {itemsVisibles.length > 48 && (
+              <div className="flex flex-col items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 sm:flex-row">
+                <p className="text-xs font-medium text-slate-600">
+                  Mostrando <strong>{itemsPaginados.length}</strong> de{' '}
+                  <strong>{itemsVisibles.length}</strong> artículos
+                </p>
+                {itemsRestantes > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + 48)}
+                    className="btn-brand-primary inline-flex min-h-[40px] items-center justify-center rounded-xl px-4 py-2 text-xs font-bold shadow-2xs transition active:scale-[0.98]"
+                  >
+                    Ver más ({Math.min(48, itemsRestantes)} de {itemsRestantes} restantes)
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
       </section>

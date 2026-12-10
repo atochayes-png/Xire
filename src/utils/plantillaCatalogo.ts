@@ -3,17 +3,17 @@ import type { GiroMaestro, TipoCatalogoItem } from '@/types/database';
 
 export const UNIVERSAL_CATALOG_HEADERS = [
   'Categoria',
+  'Subcategoria',
   'Nombre',
+  'Codigo_SKU',
   'Precio',
-  'Tipo',
   'Unidad',
   'Stock_Actual',
   'Stock_Minimo',
-  'Duracion_Min',
-  'Anticipo_Sugerido',
   'Descripcion_IA',
   'Sugerencia_Upsell',
   'Disponible',
+  'Imagen_URL',
 ] as const;
 
 export type UniversalCatalogHeader = (typeof UNIVERSAL_CATALOG_HEADERS)[number];
@@ -27,7 +27,9 @@ export const TIPOS_CATALOGO_VALIDOS: readonly TipoCatalogoItem[] = [
 
 export interface PlantillaEjemploRow {
   categoria: string;
+  subcategoria: string;
   nombre: string;
+  codigo_sku: string;
   precio: number;
   tipo: TipoCatalogoItem;
   unidad: string;
@@ -38,6 +40,7 @@ export interface PlantillaEjemploRow {
   descripcion_ia: string;
   sugerencia_upsell: string;
   disponible: boolean;
+  imagen_url: string;
 }
 
 export interface UniversalCatalogDraftRow extends PlantillaEjemploRow {
@@ -58,8 +61,28 @@ export interface ParseUniversalCatalogResult {
 const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
   gastronomia: [
     {
+      categoria: 'Pizzas',
+      subcategoria: 'Grande (14") · Masa Tradicional',
+      nombre: 'Pizza Pepperoni Artesanal',
+      codigo_sku: 'PIZ-PEP-GDE',
+      precio: 249,
+      tipo: 'producto',
+      unidad: 'pieza',
+      stock_actual: null,
+      stock_minimo: 0,
+      duracion_min: 0,
+      anticipo_sugerido: 0,
+      descripcion_ia:
+        'Base de masa fermentada 24h, salsa pomodoro italiana, queso mozzarella 100% y pepperoni curado.',
+      sugerencia_upsell: 'Dedos de queso mozzarella (6 pzas) o refresco 1.5L',
+      disponible: true,
+      imagen_url: '',
+    },
+    {
       categoria: 'Tacos y Antojitos',
-      nombre: 'Orden de Tacos al Pastor (5 pzas)',
+      subcategoria: 'Orden 5 piezas',
+      nombre: 'Orden de Tacos al Pastor',
+      codigo_sku: 'TAC-PAS-05',
       precio: 110,
       tipo: 'producto',
       unidad: 'orden',
@@ -68,13 +91,16 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 0,
       anticipo_sugerido: 0,
       descripcion_ia:
-        'Carne al pastor marinada con achiote, piña asada, cilantro, cebolla y salsas de la casa.',
+        'Carne de cerdo marinada en adobo de achiote y chile guajillo, piña asada, cilantro, cebolla y 3 salsas.',
       sugerencia_upsell: 'Agua de Horchata Artesanal 1L',
       disponible: true,
+      imagen_url: '',
     },
     {
       categoria: 'Bebidas',
+      subcategoria: '1 Litro · Fría',
       nombre: 'Agua de Horchata Artesanal',
+      codigo_sku: 'BEB-HOR-1L',
       precio: 45,
       tipo: 'producto',
       unidad: 'litro',
@@ -83,45 +109,54 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 0,
       anticipo_sugerido: 0,
       descripcion_ia:
-        'Preparada al día con arroz, canela y toque de vainilla natural.',
+        'Preparada al día con arroz remojado, canela de Ceilán, leche evaporada y toque de vainilla natural.',
       sugerencia_upsell: 'Flan Napolitano Casero',
       disponible: true,
-    },
-    {
-      categoria: 'Repostería sobre pedido',
-      nombre: 'Pastel Tres Leches 20 Personas',
-      precio: 680,
-      tipo: 'paquete',
-      unidad: 'pieza',
-      stock_actual: null,
-      stock_minimo: 0,
-      duracion_min: 0,
-      anticipo_sugerido: 300,
-      descripcion_ia:
-        'Bizcocho esponjoso bañado en tres leches con fruta fresca de temporada. Pedido con 48h.',
-      sugerencia_upsell: 'Velas mágicas y letrero personalizado',
-      disponible: true,
+      imagen_url: '',
     },
   ],
   comercio: [
     {
-      categoria: 'Perfumería',
+      categoria: 'Caballero',
+      subcategoria: '100ml · 50%',
+      nombre: 'Esencia Inspiración Sauvage Elixir',
+      codigo_sku: 'CAB-100-50-SAUV',
+      precio: 390,
+      tipo: 'producto',
+      unidad: 'pieza',
+      stock_actual: 20,
+      stock_minimo: 4,
+      duracion_min: 0,
+      anticipo_sugerido: 0,
+      descripcion_ia:
+        'Notas de salida: toronja, cardamomo y canela; corazón de lavanda; fondo de sándalo, ámbar y pachulí. Concentración al 50%, fijación 10-12h.',
+      sugerencia_upsell: 'Atomizador recargable de viaje 10 ml',
+      disponible: true,
+      imagen_url: '',
+    },
+    {
+      categoria: 'Dama',
+      subcategoria: '60ml · 33%',
       nombre: 'Esencia Inspiración Vainilla Ámbar',
+      codigo_sku: 'DAM-60-33-VAIN',
       precio: 240,
       tipo: 'producto',
-      unidad: '60 ml',
+      unidad: 'pieza',
       stock_actual: 25,
       stock_minimo: 5,
       duracion_min: 0,
       anticipo_sugerido: 0,
       descripcion_ia:
-        'Aroma dulce cálido con notas de vainilla de Madagascar, ámbar y sándalo. Alta fijación.',
-      sugerencia_upsell: 'Atomizador recargable de bolsillo 10 ml',
+        'Familia olfativa oriental dulce: vainilla de Madagascar, flor de azahar, ámbar cálido y almizcle blanco. Ideal para uso diario.',
+      sugerencia_upsell: 'Crema corporal hidratante sin aroma 250 ml',
       disponible: true,
+      imagen_url: '',
     },
     {
       categoria: 'Limpieza a Granel',
-      nombre: 'Detergente Líquido Biodegradable',
+      subcategoria: 'Ropa de Color · Concentrado',
+      nombre: 'Detergente Líquido Biodegradable 1L',
+      codigo_sku: 'LIM-DET-1L',
       precio: 32,
       tipo: 'producto',
       unidad: 'litro',
@@ -130,30 +165,18 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 0,
       anticipo_sugerido: 0,
       descripcion_ia:
-        'Fórmula concentrada para ropa de color, aroma floral fresco sin fosfatos.',
-      sugerencia_upsell: 'Suavizante textil 1 litro',
+        'Tensioactivos biodegradables sin fosfatos ni cloro; rinde hasta 20 cargas protegiendo fibras y colores.',
+      sugerencia_upsell: 'Suavizante textil aroma algodón 1 litro',
       disponible: true,
-    },
-    {
-      categoria: 'Abarrotes',
-      nombre: 'Aceite Vegetal Comestible 1L',
-      precio: 44,
-      tipo: 'producto',
-      unidad: 'pieza',
-      stock_actual: 36,
-      stock_minimo: 8,
-      duracion_min: 0,
-      anticipo_sugerido: 0,
-      descripcion_ia:
-        'Botella de 1 litro ideal para cocina diaria y fritura ligera.',
-      sugerencia_upsell: 'Arroz súper extra 1 kg',
-      disponible: true,
+      imagen_url: '',
     },
   ],
   citas: [
     {
       categoria: 'Barbería',
+      subcategoria: 'Cabello + Barba · 45 min',
       nombre: 'Corte Clásico + Perfilado de Barba',
+      codigo_sku: 'BAR-COR-45',
       precio: 280,
       tipo: 'servicio',
       unidad: 'sesión',
@@ -162,13 +185,16 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 45,
       anticipo_sugerido: 0,
       descripcion_ia:
-        'Incluye lavado capilar, corte a tijera o máquina, toalla caliente y bálsamo hidratante.',
+        'Incluye diagnóstico capilar, lavado, corte a tijera o máquina, ritual de toalla caliente con aceite esencial y bálsamo hidratante.',
       sugerencia_upsell: 'Cera mate fijación fuerte 100g',
       disponible: true,
+      imagen_url: '',
     },
     {
       categoria: 'Estética y Spa',
-      nombre: 'Limpieza Facial Profunda',
+      subcategoria: 'Facial Profundo · 60 min',
+      nombre: 'Limpieza Facial Ultrasónica',
+      codigo_sku: 'SPA-FAC-60',
       precio: 650,
       tipo: 'servicio',
       unidad: 'sesión',
@@ -177,13 +203,16 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 60,
       anticipo_sugerido: 200,
       descripcion_ia:
-        'Exfoliación ultrasónica, extracción suave, mascarilla calmante y protector solar.',
-      sugerencia_upsell: 'Suero facial de ácido hialurónico',
+        'Doble limpieza enzimática, espátula ultrasónica, extracción suave, mascarilla calmante de centella asiática y protector solar FPS 50.',
+      sugerencia_upsell: 'Suero facial de ácido hialurónico 30 ml',
       disponible: true,
+      imagen_url: '',
     },
     {
       categoria: 'Cuidado Capilar',
-      nombre: 'Shampoo Anticaída Romero 500 ml',
+      subcategoria: '500 ml · Uso Diario',
+      nombre: 'Shampoo Anticaída Romero y Biotina',
+      codigo_sku: 'CAP-SHA-500',
       precio: 220,
       tipo: 'producto',
       unidad: 'pieza',
@@ -192,15 +221,18 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 0,
       anticipo_sugerido: 0,
       descripcion_ia:
-        'Auxiliar para fortalecer el folículo capilar con extracto natural de romero y biotina.',
-      sugerencia_upsell: 'Tónico capilar nocturno',
+        'Fórmula libre de sulfatos con extracto natural de romero, biotina y pantenol para fortalecer el folículo capilar.',
+      sugerencia_upsell: 'Tónico capilar nocturno fortificante',
       disponible: true,
+      imagen_url: '',
     },
   ],
   talleres: [
     {
       categoria: 'Reparación Celulares',
+      subcategoria: 'iPhone Serie 13/14 · OLED',
       nombre: 'Cambio de Pantalla Original OLED',
+      codigo_sku: 'REP-IPH-OLED',
       precio: 1850,
       tipo: 'servicio',
       unidad: 'servicio',
@@ -209,13 +241,16 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 90,
       anticipo_sugerido: 500,
       descripcion_ia:
-        'Instalación profesional con garantía de 90 días en tacto y brillo. Tiempo estimado 90 min.',
-      sugerencia_upsell: 'Mica de cristal templado 9H',
+        'Display OLED con True Tone, calibración de brillo y sello contra polvo; incluye garantía de 90 días por defecto de fábrica.',
+      sugerencia_upsell: 'Mica de cristal templado 9H con instalación',
       disponible: true,
+      imagen_url: '',
     },
     {
       categoria: 'Servicio Mecánico',
-      nombre: 'Afinación Mayor 4 Cilindros',
+      subcategoria: '4 Cilindros · Sintético',
+      nombre: 'Afinación Mayor Completa',
+      codigo_sku: 'MEC-AFI-4C',
       precio: 1650,
       tipo: 'paquete',
       unidad: 'servicio',
@@ -224,13 +259,16 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 120,
       anticipo_sugerido: 400,
       descripcion_ia:
-        'Incluye aceite sintético, filtro de aceite, filtro de aire, bujías y escaneo electrónico.',
+        'Aceite 5W-30 sintético (4L), filtro de aceite, filtro de aire, 4 bujías de iridio, limpieza de cuerpo de aceleración y escaneo OBD2.',
       sugerencia_upsell: 'Lavado de inyectores por ultrasonido',
       disponible: true,
+      imagen_url: '',
     },
     {
       categoria: 'Refacciones',
-      nombre: 'Batería Interna Alta Capacidad',
+      subcategoria: 'Alta Capacidad · Certificada',
+      nombre: 'Batería Interna Litio-Ion',
+      codigo_sku: 'REF-BAT-01',
       precio: 680,
       tipo: 'producto',
       unidad: 'pieza',
@@ -239,15 +277,18 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 30,
       anticipo_sugerido: 200,
       descripcion_ia:
-        'Batería nueva certificada con ciclos en cero y sello adhesivo de fábrica.',
-      sugerencia_upsell: 'Cable USB-C carga rápida',
+        'Celda nueva con 0 ciclos de carga, chip regulador de voltaje y adhesivo térmico de fábrica.',
+      sugerencia_upsell: 'Cable USB-C carga rápida trenzado 1.5m',
       disponible: true,
+      imagen_url: '',
     },
   ],
   captacion: [
     {
       categoria: 'Departamentos',
-      nombre: 'Departamento Torre Norte 2 Recámaras',
+      subcategoria: 'Torre Norte · 2 Recámaras',
+      nombre: 'Departamento Vista Jardín 85m²',
+      codigo_sku: 'INM-DEP-TN2',
       precio: 2450000,
       tipo: 'propiedad',
       unidad: 'propiedad',
@@ -256,13 +297,16 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 45,
       anticipo_sugerido: 20000,
       descripcion_ia:
-        '85 m2, 2 recámaras, 2 baños, balcón, 2 cajones de estacionamiento, seguridad 24/7 y roof garden.',
-      sugerencia_upsell: 'Visita guiada privada + corrida financiera',
+        '85 m² habitables, 2 recámaras con clóset, 2 baños completos, cocina equipada con cubierta de granito, 2 cajones de estacionamiento y seguridad 24/7.',
+      sugerencia_upsell: 'Visita guiada privada + corrida financiera personalizada',
       disponible: true,
+      imagen_url: '',
     },
     {
       categoria: 'Autos Seminuevos',
-      nombre: 'SUV Touring 2022 Automática',
+      subcategoria: 'SUV · Automática 2022',
+      nombre: 'SUV Touring 2.0L Piel',
+      codigo_sku: 'AUT-SUV-2022',
       precio: 395000,
       tipo: 'propiedad',
       unidad: 'unidad',
@@ -271,13 +315,16 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 45,
       anticipo_sugerido: 10000,
       descripcion_ia:
-        '38,000 km, único dueño, factura original, servicios de agencia, cámara 360 y vestiduras en piel.',
-      sugerencia_upsell: 'Prueba de manejo y cotización de crédito',
+        '38,000 km comprobables, único dueño, factura original, servicios de agencia sellados, cámara 360° y vestiduras en piel.',
+      sugerencia_upsell: 'Prueba de manejo y simulación de crédito automotriz',
       disponible: true,
+      imagen_url: '',
     },
     {
       categoria: 'Eventos y Salones',
-      nombre: 'Renta Salón Jardín Hasta 120 Personas',
+      subcategoria: 'Hasta 120 Personas',
+      nombre: 'Renta Salón Jardín Completo',
+      codigo_sku: 'EVE-SAL-120',
       precio: 28000,
       tipo: 'paquete',
       unidad: 'evento',
@@ -286,9 +333,10 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
       duracion_min: 60,
       anticipo_sugerido: 5000,
       descripcion_ia:
-        'Incluye mobiliario, mantelería, sonido básico, 6 horas de evento y estacionamiento privado.',
-      sugerencia_upsell: 'Mesa de dulces y decoración floral',
+        '6 horas de evento, mobiliario Tiffany, mantelería a elegir, audio básico con micrófono, planta de luz y estacionamiento privado.',
+      sugerencia_upsell: 'Mesa de dulces y decoración floral personalizada',
       disponible: true,
+      imagen_url: '',
     },
   ],
 };
@@ -296,68 +344,68 @@ const EJEMPLOS_POR_GIRO: Record<GiroMaestro, PlantillaEjemploRow[]> = {
 const INSTRUCCIONES_FILAS: [string, string, string][] = [
   [
     'IMPORTANTE',
-    'Solo las columnas Categoria, Nombre y Precio son obligatorias.',
-    'Las demás columnas son opcionales; si las dejas vacías, XIRE usará valores seguros por defecto.',
+    'Solo Categoria, Nombre y Precio son obligatorias.',
+    'Subcategoria, Codigo_SKU e Imagen_URL son opcionales: si las dejas vacías o no existen en tu archivo, la carga funciona sin problemas.',
   ],
   [
     'Categoria *',
-    'Agrupación principal del artículo o servicio (Obligatoria).',
-    'Ej. Bebidas, Perfumería, Barbería, Refacciones, Departamentos.',
+    'Nivel 1: Agrupación principal del catálogo (Obligatoria).',
+    'Ej. Caballero, Dama, Pizzas, Bebidas, Barbería, Refacciones.',
+  ],
+  [
+    'Subcategoria',
+    'Nivel 2: Subdivisión dentro de la categoría (Opcional).',
+    'Ej. 100ml · 50%, Grande · Masa Tradicional, iPhone Serie 13. Déjala vacía si tu negocio usa solo 1 nivel.',
   ],
   [
     'Nombre *',
-    'Nombre comercial visible en tu tienda, POS y chat IA (Obligatoria).',
-    'Si vuelves a subir tu Excel con la misma Categoria y Nombre, se actualizará sin duplicarse.',
+    'Nivel 3: Nombre del SKU atómico visible en POS, tienda y chat IA (Obligatoria).',
+    'Cada presentación con precio distinto debe ir en su propia fila (1 fila = 1 SKU atómico).',
+  ],
+  [
+    'Codigo_SKU',
+    'Código de barras o clave corta interna para búsqueda rápida (Opcional).',
+    'Ej. CAB-100-50-SAUV, PIZ-PEP-GDE, 7501000123456.',
   ],
   [
     'Precio *',
-    'Precio de venta al público en MXN (Obligatoria).',
-    'Acepta números limpios o con signo/comas (ej. 250 o $1,250.00).',
-  ],
-  [
-    'Tipo',
-    'Naturaleza del ítem (Opcional, por defecto: producto).',
-    'Valores válidos: producto, servicio, paquete o propiedad.',
+    'Precio de venta único al público en MXN (Obligatoria).',
+    'Escribe UN solo número por celda (ej. 249 o $1,250.00). No escribas múltiples precios separados por coma.',
   ],
   [
     'Unidad',
-    'Unidad de cobro o presentación (Opcional, por defecto: pieza).',
-    'Ej. pieza, orden, litro, 60 ml, sesión, servicio, evento, propiedad.',
+    'Unidad de venta o medida (Opcional, por defecto: pieza).',
+    'Ej. pieza, orden, litro, kg, sesión, servicio.',
   ],
   [
     'Stock_Actual',
-    'Existencia actual en inventario (Opcional).',
-    'Déjalo vacío si el ítem NO lleva control de stock (ej. servicios, platillos al momento o inmuebles).',
+    'Existencia física actual en inventario (Opcional).',
+    'Déjalo vacío si el artículo NO lleva control de stock (ej. servicios o platillos al momento).',
   ],
   [
     'Stock_Minimo',
-    'Nivel mínimo para alertas de inventario bajo (Opcional, por defecto: 0).',
+    'Nivel mínimo para alertas de resurtido (Opcional, por defecto: 0).',
     'Ej. 5 (cuando Stock_Actual baje a 5 o menos, XIRE enviará alerta).',
   ],
   [
-    'Duracion_Min',
-    'Minutos que bloquea en agenda cuando Tipo = servicio (Opcional, por defecto: 30).',
-    'Ej. 45 o 60 para citas/talleres; 0 para productos de mostrador.',
-  ],
-  [
-    'Anticipo_Sugerido',
-    'Monto sugerido de apartado en MXN (Opcional, por defecto: 0).',
-    'Útil para pasteles sobre pedido, talleres, eventos o propiedades.',
-  ],
-  [
     'Descripcion_IA',
-    'Notas clave para que Gemini recomiende y cotice mejor (Opcional).',
-    'Describe aroma, sabor, ingredientes, garantía, beneficios o características.',
+    'Ingredientes, notas olfativas o ficha técnica para que Gemini asesore mejor (Opcional).',
+    'Ej. Notas de salida, ingredientes exactos, especificaciones, garantía o compatibilidad.',
   ],
   [
     'Sugerencia_Upsell',
-    'Producto o complemento sugerido para elevar el ticket (Opcional).',
-    'Ej. "Atomizador de bolsillo", "Papas a la francesa", "Mica templada".',
+    'Complemento recomendado para venta cruzada (Opcional).',
+    'Ej. "Atomizador recargable 10 ml", "Refresco 1.5L", "Mica templada 9H".',
   ],
   [
     'Disponible',
-    'Indica si está activo para venta (Opcional, por defecto: SI).',
+    'Indica si está activo para venta en POS, tienda y chat IA (Opcional, por defecto: SI).',
     'Escribe SI / NO (también acepta TRUE / FALSE).',
+  ],
+  [
+    'Imagen_URL',
+    'URL pública de la fotografía del producto (Opcional).',
+    'Ej. https://... (si la dejas vacía, se mostrará un icono limpio de categoría).',
   ],
 ];
 
@@ -368,17 +416,17 @@ export function getEjemplosPorGiro(giro: GiroMaestro): PlantillaEjemploRow[] {
 function rowToExportCells(row: PlantillaEjemploRow): (string | number)[] {
   return [
     row.categoria,
+    row.subcategoria,
     row.nombre,
+    row.codigo_sku,
     row.precio,
-    row.tipo,
     row.unidad,
     row.stock_actual === null ? '' : row.stock_actual,
     row.stock_minimo,
-    row.duracion_min,
-    row.anticipo_sugerido,
     row.descripcion_ia,
     row.sugerencia_upsell,
     row.disponible ? 'SI' : 'NO',
+    row.imagen_url,
   ];
 }
 
@@ -391,18 +439,18 @@ export function descargarPlantillaCatalogoXLSX(giro: GiroMaestro): void {
 
   const wsCatalogo = XLSX.utils.aoa_to_sheet(aoaCatalogo);
   wsCatalogo['!cols'] = [
-    { wch: 22 }, // Categoria
+    { wch: 20 }, // Categoria
+    { wch: 26 }, // Subcategoria
     { wch: 34 }, // Nombre
+    { wch: 18 }, // Codigo_SKU
     { wch: 12 }, // Precio
-    { wch: 12 }, // Tipo
-    { wch: 13 }, // Unidad
+    { wch: 12 }, // Unidad
     { wch: 14 }, // Stock_Actual
     { wch: 14 }, // Stock_Minimo
-    { wch: 14 }, // Duracion_Min
-    { wch: 18 }, // Anticipo_Sugerido
-    { wch: 48 }, // Descripcion_IA
-    { wch: 30 }, // Sugerencia_Upsell
+    { wch: 52 }, // Descripcion_IA
+    { wch: 32 }, // Sugerencia_Upsell
     { wch: 12 }, // Disponible
+    { wch: 30 }, // Imagen_URL
   ];
 
   const aoaInstrucciones: string[][] = [
@@ -410,7 +458,7 @@ export function descargarPlantillaCatalogoXLSX(giro: GiroMaestro): void {
     ...INSTRUCCIONES_FILAS,
   ];
   const wsInstrucciones = XLSX.utils.aoa_to_sheet(aoaInstrucciones);
-  wsInstrucciones['!cols'] = [{ wch: 22 }, { wch: 48 }, { wch: 64 }];
+  wsInstrucciones['!cols'] = [{ wch: 22 }, { wch: 52 }, { wch: 68 }];
 
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, wsCatalogo, 'Catalogo');
@@ -460,17 +508,48 @@ export function normalizarHeaderColumna(raw: string): string {
 
 const HEADER_ALIASES: Record<string, string[]> = {
   categoria: ['categoria', 'rubro', 'linea', 'grupo'],
+  subcategoria: [
+    'subcategoria',
+    'sub_categoria',
+    'presentacion',
+    'subgrupo',
+    'concentracion',
+    'tamano',
+    'variante',
+  ],
   nombre: ['nombre', 'producto', 'servicio', 'articulo', 'titulo', 'platillo'],
+  codigo_sku: [
+    'codigo_sku',
+    'sku',
+    'codigo',
+    'codigo_barras',
+    'barcode',
+    'clave',
+    'clave_sku',
+  ],
   precio: ['precio', 'precio_venta', 'precio_unitario', 'tarifa', 'valor'],
   tipo: ['tipo', 'clase'],
-  unidad: ['unidad', 'unidad_medida', 'presentacion'],
+  unidad: ['unidad', 'unidad_medida', 'u_m'],
   stock_actual: ['stock_actual', 'stock', 'existencias', 'inventario'],
   stock_minimo: ['stock_minimo', 'minimo', 'alerta_stock'],
   duracion_min: ['duracion_min', 'duracion', 'minutos', 'tiempo_min'],
   anticipo_sugerido: ['anticipo_sugerido', 'anticipo', 'apartado'],
   descripcion_ia: ['descripcion_ia', 'descripcion', 'notas', 'detalles'],
-  sugerencia_upsell: ['sugerencia_upsell', 'upsell', 'complemento', 'recomendacion'],
+  sugerencia_upsell: [
+    'sugerencia_upsell',
+    'upsell',
+    'complemento',
+    'recomendacion',
+  ],
   disponible: ['disponible', 'activo', 'estatus', 'habilitado'],
+  imagen_url: [
+    'imagen_url',
+    'imagen',
+    'foto',
+    'foto_url',
+    'url_imagen',
+    'img',
+  ],
 };
 
 function leerValorColumna(
@@ -490,24 +569,81 @@ function leerValorColumna(
   return undefined;
 }
 
-export function limpiarNumeroMoneda(value: unknown): number | null {
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value < 0) return null;
-    return Math.round(value * 100) / 100;
-  }
-  if (typeof value !== 'string') return null;
+export interface ParsePrecioUnicoResult {
+  precio: number | null;
+  motivoError?: 'multiples_precios' | 'invalido';
+}
 
-  const cleaned = value
+/**
+ * Parsea un único valor numérico limpio para `Precio`.
+ * Rechaza explícitamente celdas con múltiples precios separados por coma u otros separadores
+ * (ej. "150, 250", "$100,$200", "150.00,250.00", "120 / 180").
+ * Tolera separadores de miles válidos como "$1,250.00" o "2,450,000".
+ */
+export function parsearPrecioUnico(value: unknown): ParsePrecioUnicoResult {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) {
+      return { precio: null, motivoError: 'invalido' };
+    }
+    return { precio: Math.round(value * 100) / 100 };
+  }
+  if (typeof value !== 'string') {
+    return { precio: null, motivoError: 'invalido' };
+  }
+
+  const rawTrimmed = value.trim();
+  if (!rawTrimmed) {
+    return { precio: null, motivoError: 'invalido' };
+  }
+
+  const dollarCount = (rawTrimmed.match(/\$/g) ?? []).length;
+  if (dollarCount > 1) {
+    return { precio: null, motivoError: 'multiples_precios' };
+  }
+
+  const withoutCurrency = rawTrimmed
     .replace(/mxn/gi, '')
     .replace(/\$/g, '')
-    .replace(/,/g, '')
-    .replace(/\s+/g, '')
     .trim();
 
-  if (!cleaned) return null;
-  const parsed = Number(cleaned);
-  if (!Number.isFinite(parsed) || parsed < 0) return null;
-  return Math.round(parsed * 100) / 100;
+  if (!withoutCurrency) {
+    return { precio: null, motivoError: 'invalido' };
+  }
+
+  // Detecta separadores explícitos entre múltiples precios (comas con espacios, /, ;, |, guion entre montos)
+  if (
+    /,\s+|\s+,/.test(withoutCurrency) ||
+    /\d\.\d+\s*,/.test(withoutCurrency) ||
+    /\d[\d.,]*\s*[/|;\r\n]\s*\d/.test(withoutCurrency) ||
+    /\d[\d.,]*\s+[-–]\s+\d/.test(withoutCurrency)
+  ) {
+    return { precio: null, motivoError: 'multiples_precios' };
+  }
+
+  const compact = withoutCurrency.replace(/\s+/g, '');
+  if (compact.includes(',')) {
+    // Únicamente acepta comas si cumplen exactamente el formato estándar de miles (ej. 1,250 o 2,450,000.50)
+    const isValidThousands = /^\d{1,3}(,\d{3})+(\.\d+)?$/.test(compact);
+    if (!isValidThousands) {
+      return { precio: null, motivoError: 'multiples_precios' };
+    }
+  }
+
+  const cleanedNumber = compact.replace(/,/g, '');
+  if (!/^\d+(\.\d+)?$/.test(cleanedNumber)) {
+    return { precio: null, motivoError: 'invalido' };
+  }
+
+  const parsed = Number(cleanedNumber);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { precio: null, motivoError: 'invalido' };
+  }
+
+  return { precio: Math.round(parsed * 100) / 100 };
+}
+
+export function limpiarNumeroMoneda(value: unknown): number | null {
+  return parsearPrecioUnico(value).precio;
 }
 
 function parseStockNullable(value: unknown): {
@@ -519,7 +655,14 @@ function parseStockNullable(value: unknown): {
   }
   if (typeof value === 'string') {
     const t = value.trim().toLowerCase();
-    if (!t || t === '-' || t === '—' || t === 'null' || t === 'n/a' || t === 'na') {
+    if (
+      !t ||
+      t === '-' ||
+      t === '—' ||
+      t === 'null' ||
+      t === 'n/a' ||
+      t === 'na'
+    ) {
       return { stock: null, invalido: false };
     }
   }
@@ -566,9 +709,16 @@ function parseDisponible(value: unknown): boolean {
   return true;
 }
 
-export function buildCatalogoUpsertKey(categoria: string, nombre: string): string {
-  return `${categoria.trim().toLowerCase()}||${nombre.trim().toLowerCase()}`;
+export function buildCatalogoUpsertKey(
+  categoria: string,
+  nombre: string,
+  subcategoria = ''
+): string {
+  return `${categoria.trim().toLowerCase()}||${subcategoria.trim().toLowerCase()}||${nombre.trim().toLowerCase()}`;
 }
+
+export const MSG_MULTIPLES_PRECIOS =
+  'Múltiples precios en celda (usa 1 fila por SKU)';
 
 export function revalidarDraftRow(
   row: UniversalCatalogDraftRow
@@ -577,6 +727,7 @@ export function revalidarDraftRow(
     'Falta Categoría',
     'Falta Nombre',
     'Precio inválido o vacío',
+    MSG_MULTIPLES_PRECIOS,
   ]);
   const preservedSoftWarnings = row.advertencias.filter(
     (w) => !dynamicErrors.has(w) && !w.startsWith('Duplicado en archivo')
@@ -593,15 +744,19 @@ export function revalidarDraftRow(
     advertencias.push('Falta Nombre');
   }
 
-  const precioLimpio = limpiarNumeroMoneda(row.precioRaw);
-  const precioValido = precioLimpio !== null;
+  const precioRes = parsearPrecioUnico(row.precioRaw);
+  const precioValido = precioRes.precio !== null;
   if (!precioValido) {
-    advertencias.push('Precio inválido o vacío');
+    advertencias.push(
+      precioRes.motivoError === 'multiples_precios'
+        ? MSG_MULTIPLES_PRECIOS
+        : 'Precio inválido o vacío'
+    );
   }
 
   return {
     ...row,
-    precio: precioLimpio ?? 0,
+    precio: precioRes.precio ?? 0,
     esValida: Boolean(categoriaLimpia && nombreLimpio && precioValido),
     advertencias: [...advertencias, ...preservedSoftWarnings],
   };
@@ -613,7 +768,7 @@ function marcarDuplicadosEnLote(
   const counts = new Map<string, number>();
   for (const r of rows) {
     if (!r.esValida) continue;
-    const key = buildCatalogoUpsertKey(r.categoria, r.nombre);
+    const key = buildCatalogoUpsertKey(r.categoria, r.nombre, r.subcategoria);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
 
@@ -622,7 +777,7 @@ function marcarDuplicadosEnLote(
       (w) => !w.startsWith('Duplicado en archivo')
     );
     if (r.esValida) {
-      const key = buildCatalogoUpsertKey(r.categoria, r.nombre);
+      const key = buildCatalogoUpsertKey(r.categoria, r.nombre, r.subcategoria);
       if ((counts.get(key) ?? 0) > 1) {
         cleanWarnings.push(
           'Duplicado en archivo (se aplicará la última aparición)'
@@ -686,7 +841,9 @@ export async function parsearArchivoCatalogoUniversal(
     if (!hasAnyValue) return;
 
     const categoriaRaw = leerValorColumna(rawRow, 'categoria');
+    const subcategoriaRaw = leerValorColumna(rawRow, 'subcategoria');
     const nombreRaw = leerValorColumna(rawRow, 'nombre');
+    const skuRaw = leerValorColumna(rawRow, 'codigo_sku');
     const precioCell = leerValorColumna(rawRow, 'precio');
     const tipoRaw = leerValorColumna(rawRow, 'tipo');
     const unidadRaw = leerValorColumna(rawRow, 'unidad');
@@ -697,11 +854,14 @@ export async function parsearArchivoCatalogoUniversal(
     const descripcionRaw = leerValorColumna(rawRow, 'descripcion_ia');
     const upsellRaw = leerValorColumna(rawRow, 'sugerencia_upsell');
     const disponibleRaw = leerValorColumna(rawRow, 'disponible');
+    const imagenRaw = leerValorColumna(rawRow, 'imagen_url');
 
     const categoria = String(categoriaRaw ?? '').trim();
+    const subcategoria = String(subcategoriaRaw ?? '').trim();
     const nombre = String(nombreRaw ?? '').trim();
+    const codigoSku = String(skuRaw ?? '').trim();
     const precioStr = String(precioCell ?? '').trim();
-    const precioParsed = limpiarNumeroMoneda(precioCell);
+    const precioRes = parsearPrecioUnico(precioCell);
     const { tipo, ajustado: tipoAjustado } = parseTipoCatalogo(tipoRaw);
     const unidad = String(unidadRaw ?? '').trim() || 'pieza';
     const { stock: stockActual, invalido: stockInvalido } =
@@ -714,11 +874,18 @@ export async function parsearArchivoCatalogoUniversal(
     const descripcionIa = String(descripcionRaw ?? '').trim();
     const sugerenciaUpsell = String(upsellRaw ?? '').trim();
     const disponible = parseDisponible(disponibleRaw);
+    const imagenUrl = String(imagenRaw ?? '').trim();
 
     const advertencias: string[] = [];
     if (!categoria) advertencias.push('Falta Categoría');
     if (!nombre) advertencias.push('Falta Nombre');
-    if (precioParsed === null) advertencias.push('Precio inválido o vacío');
+    if (precioRes.precio === null) {
+      advertencias.push(
+        precioRes.motivoError === 'multiples_precios'
+          ? MSG_MULTIPLES_PRECIOS
+          : 'Precio inválido o vacío'
+      );
+    }
     if (tipoAjustado) {
       advertencias.push('Tipo no reconocido (se usará producto)');
     }
@@ -730,8 +897,10 @@ export async function parsearArchivoCatalogoUniversal(
       uid: `imp-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       filaOrigen: idx + 2,
       categoria,
+      subcategoria,
       nombre,
-      precio: precioParsed ?? 0,
+      codigo_sku: codigoSku,
+      precio: precioRes.precio ?? 0,
       precioRaw: precioStr,
       tipo,
       unidad,
@@ -742,7 +911,8 @@ export async function parsearArchivoCatalogoUniversal(
       descripcion_ia: descripcionIa,
       sugerencia_upsell: sugerenciaUpsell,
       disponible,
-      esValida: Boolean(categoria && nombre && precioParsed !== null),
+      imagen_url: imagenUrl,
+      esValida: Boolean(categoria && nombre && precioRes.precio !== null),
       advertencias,
     });
   });

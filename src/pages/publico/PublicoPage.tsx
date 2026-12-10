@@ -52,6 +52,7 @@ import {
   parseIdentidadVisual,
 } from '@/lib/branding';
 import {
+  fetchAllCatalogoItems,
   getPrecioYVariantesItem,
   getUnidadMedidaItem,
   isControlarInventarioItem,
@@ -236,6 +237,8 @@ export function PublicoPage() {
   // Filtros catálogo
   const [searchTerm, setSearchTerm] = useState('');
   const [categoriaFiltro, setCategoriaFiltro] = useState('Todas');
+  const [subcategoriaFiltro, setSubcategoriaFiltro] = useState('Todas');
+  const [visibleCatalogLimit, setVisibleCatalogLimit] = useState(48);
 
   // Carrito y checkout
   const [carrito, setCarrito] = useState<Record<string, PublicoCartEntry>>({});
@@ -331,16 +334,13 @@ export function PublicoPage() {
       return;
     }
 
-    const { data: itemsData, error: itemsError } = await supabase
-      .from('catalogo_items')
-      .select('*')
-      .eq('empresa_id', empresaData.id)
-      .eq('activo', true)
-      .order('categoria', { ascending: true })
-      .order('nombre', { ascending: true });
+    const { data: itemsData, error: itemsError } = await fetchAllCatalogoItems(
+      empresaData.id,
+      { onlyActive: true, orderByCategoria: true }
+    );
 
     if (itemsError) {
-      setLoadError(itemsError.message);
+      setLoadError(itemsError);
       setLoading(false);
       return;
     }
@@ -355,14 +355,11 @@ export function PublicoPage() {
 
   const refreshCatalogoSilent = useCallback(async () => {
     if (!empresa?.id || !isSupabaseConfigured) return;
-    const { data: itemsData } = await supabase
-      .from('catalogo_items')
-      .select('*')
-      .eq('empresa_id', empresa.id)
-      .eq('activo', true)
-      .order('categoria', { ascending: true })
-      .order('nombre', { ascending: true });
-    if (itemsData) {
+    const { data: itemsData, error: itemsErr } = await fetchAllCatalogoItems(
+      empresa.id,
+      { onlyActive: true, orderByCategoria: true }
+    );
+    if (!itemsErr && itemsData) {
       setCatalogo(itemsData);
     }
   }, [empresa?.id]);
@@ -524,11 +521,31 @@ export function PublicoPage() {
     return ['Todas', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
   }, [catalogoDisponible]);
 
+  const subcategorias = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of catalogoDisponible) {
+      const cat = item.categoria?.trim() || 'General';
+      if (categoriaFiltro !== 'Todas' && cat !== categoriaFiltro) continue;
+      const sub = item.subcategoria?.trim();
+      if (sub) set.add(sub);
+    }
+    if (set.size === 0) return [];
+    return ['Todas', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [catalogoDisponible, categoriaFiltro]);
+
+  const effectiveSubcategoria = subcategorias.includes(subcategoriaFiltro)
+    ? subcategoriaFiltro
+    : 'Todas';
+
   const catalogoFiltrado = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return catalogoDisponible.filter((item) => {
       const cat = item.categoria?.trim() || 'General';
+      const sub = item.subcategoria?.trim() || '';
       if (categoriaFiltro !== 'Todas' && cat !== categoriaFiltro) {
+        return false;
+      }
+      if (effectiveSubcategoria !== 'Todas' && sub !== effectiveSubcategoria) {
         return false;
       }
       if (!q) return true;
@@ -536,10 +553,17 @@ export function PublicoPage() {
         item.nombre.toLowerCase().includes(q) ||
         (item.descripcion_ia?.toLowerCase().includes(q) ?? false) ||
         (item.descripcion?.toLowerCase().includes(q) ?? false) ||
-        cat.toLowerCase().includes(q)
+        cat.toLowerCase().includes(q) ||
+        sub.toLowerCase().includes(q) ||
+        (item.codigo_sku?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [catalogoDisponible, categoriaFiltro, searchTerm]);
+  }, [catalogoDisponible, categoriaFiltro, effectiveSubcategoria, searchTerm]);
+
+  const catalogoPaginado = useMemo(
+    () => catalogoFiltrado.slice(0, visibleCatalogLimit),
+    [catalogoFiltrado, visibleCatalogLimit]
+  );
 
   const carritoDetalle = useMemo(() => {
     const rows: {
@@ -1496,7 +1520,10 @@ export function PublicoPage() {
               <input
                 type="search"
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setVisibleCatalogLimit(48);
+                }}
                 placeholder={
                   giroMaestro === 'gastronomia'
                     ? 'Buscar platillos, bebidas o combos...'
@@ -1526,34 +1553,73 @@ export function PublicoPage() {
           </div>
 
           {categorias.length > 1 && (
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {categorias.map((cat) => {
-                const selected = categoriaFiltro === cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setCategoriaFiltro(cat)}
-                    style={
-                      selected
-                        ? {
-                            backgroundColor: identidad.color_acento,
-                            color: accentFg,
-                          }
-                        : {
-                            backgroundColor: hexToRgba(
-                              identidad.color_primario,
-                              0.06
-                            ),
-                            color: '#334155',
-                          }
-                    }
-                    className="shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition"
-                  >
-                    {cat}
-                  </button>
-                );
-              })}
+            <div className="space-y-2">
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {categorias.map((cat) => {
+                  const selected = categoriaFiltro === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        setCategoriaFiltro(cat);
+                        setSubcategoriaFiltro('Todas');
+                        setVisibleCatalogLimit(48);
+                      }}
+                      style={
+                        selected
+                          ? {
+                              backgroundColor: identidad.color_acento,
+                              color: accentFg,
+                            }
+                          : {
+                              backgroundColor: hexToRgba(
+                                identidad.color_primario,
+                                0.06
+                              ),
+                              color: '#334155',
+                            }
+                      }
+                      className="shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition"
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {subcategorias.length > 0 && (
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {subcategorias.map((sub) => {
+                    const selected = effectiveSubcategoria === sub;
+                    return (
+                      <button
+                        key={sub}
+                        type="button"
+                        onClick={() => {
+                          setSubcategoriaFiltro(sub);
+                          setVisibleCatalogLimit(48);
+                        }}
+                        style={
+                          selected
+                            ? {
+                                backgroundColor: identidad.color_primario,
+                                color: primaryFg,
+                              }
+                            : undefined
+                        }
+                        className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-semibold transition ${
+                          selected
+                            ? 'border-transparent shadow-2xs'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        {sub}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
           </section>
@@ -1583,6 +1649,8 @@ export function PublicoPage() {
               onClick={() => {
                 setSearchTerm('');
                 setCategoriaFiltro('Todas');
+                setSubcategoriaFiltro('Todas');
+                setVisibleCatalogLimit(48);
               }}
               className="mt-3 text-xs font-semibold underline"
               style={{ color: identidad.color_acento }}
@@ -1591,8 +1659,9 @@ export function PublicoPage() {
             </button>
           </div>
         ) : (
-          <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {catalogoFiltrado.map((item) => {
+          <section className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {catalogoPaginado.map((item) => {
               const { precioBase, tieneVariantes, variantes } =
                 getPrecioYVariantesItem(item);
               const selectedVariante = tieneVariantes
@@ -1656,6 +1725,9 @@ export function PublicoPage() {
 
                     <span className="absolute top-2.5 left-2.5 rounded-full bg-white/95 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 shadow-xs backdrop-blur-xs">
                       {item.categoria || 'General'}
+                      {item.subcategoria?.trim()
+                        ? ` · ${item.subcategoria.trim()}`
+                        : ''}
                     </span>
 
                     {agotado && (
@@ -1874,6 +1946,20 @@ export function PublicoPage() {
                 </article>
               );
             })}
+            </div>
+
+            {catalogoFiltrado.length > catalogoPaginado.length && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCatalogLimit((prev) => prev + 48)}
+                  className="rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-xs font-bold text-slate-800 shadow-xs transition hover:bg-slate-50"
+                >
+                  Ver más ({Math.min(48, catalogoFiltrado.length - catalogoPaginado.length)} de{' '}
+                  {catalogoFiltrado.length - catalogoPaginado.length} restantes)
+                </button>
+              </div>
+            )}
           </section>
         )}
       </main>

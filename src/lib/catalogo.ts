@@ -1,4 +1,53 @@
 import type { CatalogoItem, Json, ProductoVariante } from '@/types/database';
+import { supabase } from '@/lib/supabase';
+
+const CATALOGO_PAGE_SIZE = 1000;
+
+/**
+ * Carga todo el catálogo de una empresa paginando en bloques de 1,000 filas
+ * para soportar catálogos con más de 2,000 SKUs sin truncamiento de PostgREST.
+ */
+export async function fetchAllCatalogoItems(
+  empresaId: string,
+  options?: { onlyActive?: boolean; orderByCategoria?: boolean }
+): Promise<{ data: CatalogoItem[]; error: string | null }> {
+  const onlyActive = options?.onlyActive ?? false;
+  const orderByCategoria = options?.orderByCategoria ?? false;
+  const allRows: CatalogoItem[] = [];
+  let offset = 0;
+
+  while (true) {
+    let query = supabase
+      .from('catalogo_items')
+      .select('*')
+      .eq('empresa_id', empresaId);
+
+    if (onlyActive) {
+      query = query.eq('activo', true);
+    }
+    if (orderByCategoria) {
+      query = query.order('categoria', { ascending: true });
+    }
+    query = query
+      .order('nombre', { ascending: true })
+      .range(offset, offset + CATALOGO_PAGE_SIZE - 1);
+
+    const { data, error } = await query;
+    if (error) {
+      return { data: allRows, error: error.message };
+    }
+    if (!data || data.length === 0) {
+      break;
+    }
+    allRows.push(...data);
+    if (data.length < CATALOGO_PAGE_SIZE) {
+      break;
+    }
+    offset += CATALOGO_PAGE_SIZE;
+  }
+
+  return { data: allRows, error: null };
+}
 
 function leerObjetoJsonSeguro(
   raw: Json | null | undefined

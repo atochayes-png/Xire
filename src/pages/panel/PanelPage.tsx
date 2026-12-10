@@ -32,6 +32,7 @@ import {
   getBrandCssVars,
   parseIdentidadVisual,
 } from '@/lib/branding';
+import { fetchAllCatalogoItems } from '@/lib/catalogo';
 import { formatearCelularMX } from '@/lib/phone';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -205,11 +206,10 @@ export function PanelPage() {
           .select('*')
           .eq('id', empresaId)
           .single(),
-        supabase
-          .from('catalogo_items')
-          .select('*')
-          .eq('empresa_id', empresaId)
-          .order('nombre', { ascending: true }),
+        fetchAllCatalogoItems(empresaId, {
+          onlyActive: false,
+          orderByCategoria: false,
+        }),
         supabase
           .from('ordenes')
           .select('*')
@@ -253,7 +253,7 @@ export function PanelPage() {
       }
 
       if (catalogoRes.error) {
-        errors.push(`Catálogo: ${catalogoRes.error.message}`);
+        errors.push(`Catálogo: ${catalogoRes.error}`);
       } else {
         setCatalogo(catalogoRes.data ?? []);
       }

@@ -38,11 +38,11 @@ import {
   buildChatXireContextPayload,
   buildSaludoInicialAsistente,
   detectarAdjuntosAsistente,
-  generarRespuestaAsistente,
   getQuickChipsForGiro,
   normalizarTextoAsistente,
   type AsistenteChipId,
   type AsistenteContext,
+  type AsistenteOrdenConfirmada,
   type AsistenteReply,
   type XireActionPayload,
 } from '@/lib/asistente';
@@ -966,10 +966,16 @@ export function AsistenteChatWidget({
       ...(adjunto ? { adjunto } : {}),
     };
 
-    const recentHistory = messages.slice(-8).map((m) => ({
-      role: m.role,
-      text: m.text,
-    }));
+    const historialCompleto = [
+      ...messages.map((m) => ({
+        role: m.role,
+        text: m.text,
+      })),
+      {
+        role: 'user' as const,
+        text: clean,
+      },
+    ];
 
     setMessages((prev) => [...prev, userMsg]);
     setIsTyping(true);
@@ -989,10 +995,10 @@ export function AsistenteChatWidget({
     let reply: AsistenteReply | null = null;
 
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 24_000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 28_000);
 
     try {
-      const response = await fetch('/api/chat-xire', {
+      const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
@@ -1001,7 +1007,8 @@ export function AsistenteChatWidget({
           empresaId,
           slug,
           message: clean,
-          history: recentHistory,
+          messages: historialCompleto,
+          history: historialCompleto,
           context: buildChatXireContextPayload({
             empresaId,
             slug,
@@ -1021,12 +1028,22 @@ export function AsistenteChatWidget({
         }),
       });
 
-      const data = (await response.json().catch(() => null)) as {
+      const rawText = await response.text();
+      interface ChatApiResponse {
         ok?: boolean;
         reply?: string;
         action?: XireActionPayload | null;
+        serverActionExecuted?: boolean;
+        ordenConfirmada?: AsistenteOrdenConfirmada | null;
         error?: string;
-      } | null;
+      }
+      let data: ChatApiResponse | null = null;
+
+      try {
+        data = JSON.parse(rawText) as ChatApiResponse;
+      } catch {
+        data = null;
+      }
 
       if (
         response.ok &&
@@ -1034,14 +1051,23 @@ export function AsistenteChatWidget({
         typeof data.reply === 'string' &&
         data.reply.trim()
       ) {
-        const adjuntosUi = detectarAdjuntosAsistente(clean, ctx, chipId);
+        const adjuntosUi = detectarAdjuntosAsistente(clean, ctx, chipId, {
+          skipProductos: true,
+        });
         let actionResult: Partial<AsistenteReply> = {};
-        if (data.action) {
+
+        if (data.serverActionExecuted && data.ordenConfirmada) {
+          actionResult = { ordenConfirmada: data.ordenConfirmada };
+          if (onCatalogRefresh) {
+            void onCatalogRefresh();
+          }
+        } else if (data.action) {
           actionResult = await executeStructuredAction(
             data.action,
             nextAdjuntos
           );
         }
+
         reply = {
           text: data.reply.trim(),
           ...adjuntosUi,
@@ -1049,22 +1075,36 @@ export function AsistenteChatWidget({
           ...actionResult,
         };
       } else {
-        console.warn('[chat-xire] Respuesta de respaldo local activada:', {
+        console.error('[chat] Error en respuesta de POST /api/chat:', {
           status: response.status,
-          error: data?.error,
+          statusText: response.statusText,
+          error: data?.error ?? null,
+          bodyPreview: rawText.slice(0, 300),
         });
+        reply = {
+          text: 'Tuvimos un problema momentáneo de conexión con nuestro asistente. Por favor intenta enviar tu mensaje nuevamente en unos segundos o escríbenos directo por WhatsApp.',
+          actionError:
+            data?.error ||
+            `No se pudo completar la respuesta del servidor (HTTP ${response.status}).`,
+          suggestWhatsApp: true,
+          whatsappContextHint: clean,
+        };
       }
     } catch (err) {
-      console.warn(
-        '[chat-xire] Error conectando con /api/chat-xire, usando respaldo local:',
-        err instanceof Error ? err.message : err
-      );
+      console.error('[chat] Error de red/timeout al llamar a POST /api/chat:', err);
+      reply = {
+        text: 'No pudimos conectar con el asistente en este momento. Verifica tu conexión e intenta enviar tu mensaje de nuevo, o contáctanos directo por WhatsApp.',
+        actionError:
+          err instanceof Error
+            ? err.name === 'AbortError'
+              ? 'Tiempo de espera agotado al conectar con el asistente.'
+              : err.message
+            : 'Error de conexión con /api/chat.',
+        suggestWhatsApp: true,
+        whatsappContextHint: clean,
+      };
     } finally {
       window.clearTimeout(timeoutId);
-    }
-
-    if (!reply) {
-      reply = generarRespuestaAsistente(clean, ctx, chipId);
     }
 
     const replyNow = Date.now();

@@ -263,6 +263,8 @@ export interface Database {
           nombre: string;
           descripcion: string | null;
           categoria: string | null;
+          subcategoria?: string | null;
+          codigo_sku?: string | null;
           imagen_url: string | null;
           precio: number;
           costo_insumo: number;
@@ -289,6 +291,8 @@ export interface Database {
           nombre: string;
           descripcion?: string | null;
           categoria?: string | null;
+          subcategoria?: string | null;
+          codigo_sku?: string | null;
           imagen_url?: string | null;
           precio: number;
           costo_insumo?: number;
@@ -315,6 +319,8 @@ export interface Database {
           nombre?: string;
           descripcion?: string | null;
           categoria?: string | null;
+          subcategoria?: string | null;
+          codigo_sku?: string | null;
           imagen_url?: string | null;
           precio?: number;
           costo_insumo?: number;

@@ -22,14 +22,14 @@ import {
 } from 'lucide-react';
 import { GIROS_CONFIG } from '@/config/girosConfig';
 import { supabase } from '@/lib/supabase';
-import type { GiroMaestro, TipoCatalogoItem } from '@/types/database';
+import type { GiroMaestro } from '@/types/database';
 import {
   buildCatalogoUpsertKey,
   descargarPlantillaCatalogoCSV,
   descargarPlantillaCatalogoXLSX,
+  MSG_MULTIPLES_PRECIOS,
   parsearArchivoCatalogoUniversal,
   resumirDraftRows,
-  TIPOS_CATALOGO_VALIDOS,
   UNIVERSAL_CATALOG_HEADERS,
   type UniversalCatalogDraftRow,
 } from '@/utils/plantillaCatalogo';
@@ -231,7 +231,9 @@ export function ImportarCatalogoModal({
         uid: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         filaOrigen: prev.length + 2,
         categoria: 'General',
+        subcategoria: '',
         nombre: '',
+        codigo_sku: '',
         precio: 0,
         precioRaw: '0',
         tipo: giroMaestro === 'citas' ? 'servicio' : 'producto',
@@ -243,6 +245,7 @@ export function ImportarCatalogoModal({
         descripcion_ia: '',
         sugerencia_upsell: '',
         disponible: true,
+        imagen_url: '',
         esValida: false,
         advertencias: ['Falta Nombre'],
       };
@@ -271,10 +274,14 @@ export function ImportarCatalogoModal({
 
     setImporting(true);
 
-    // Desduplica dentro del archivo por (lower(trim(categoria)), lower(trim(nombre)))
+    // Desduplica dentro del archivo por (lower(trim(categoria)), lower(trim(subcategoria)), lower(trim(nombre)))
     const deduplicatedMap = new Map<string, UniversalCatalogDraftRow>();
     for (const row of validRows) {
-      const key = buildCatalogoUpsertKey(row.categoria, row.nombre);
+      const key = buildCatalogoUpsertKey(
+        row.categoria,
+        row.nombre,
+        row.subcategoria
+      );
       deduplicatedMap.set(key, row);
     }
     const cleanRows = Array.from(deduplicatedMap.values());
@@ -282,15 +289,21 @@ export function ImportarCatalogoModal({
     const buildRecordPayload = (row: UniversalCatalogDraftRow) => {
       const controlsStock = row.stock_actual !== null;
       const cleanCategoria = row.categoria.trim() || 'General';
+      const cleanSubcategoria = row.subcategoria.trim() || null;
       const cleanNombre = row.nombre.trim();
+      const cleanSku = row.codigo_sku.trim() || null;
       const cleanUnidad = row.unidad.trim() || 'pieza';
       const cleanDesc = row.descripcion_ia.trim();
       const cleanUpsell = row.sugerencia_upsell.trim();
+      const cleanImagenUrl = row.imagen_url.trim() || null;
 
       return {
         empresa_id: empresaId,
         categoria: cleanCategoria,
+        subcategoria: cleanSubcategoria,
         nombre: cleanNombre,
+        codigo_sku: cleanSku,
+        imagen_url: cleanImagenUrl,
         precio: Math.round(Number(row.precio) * 100) / 100,
         tipo: row.tipo,
         unidad: cleanUnidad,
@@ -359,25 +372,41 @@ export function ImportarCatalogoModal({
         return;
       }
 
-      // Modo 'upsert': Actualizar y agregar (sin duplicar)
-      const { data: existentes, error: fetchError } = await supabase
-        .from('catalogo_items')
-        .select('id, categoria, nombre')
-        .eq('empresa_id', empresaId);
+      // Modo 'upsert': Actualizar y agregar (sin duplicar, paginado para >1,000 SKUs)
+      const existentes: {
+        id: string;
+        categoria: string | null;
+        subcategoria?: string | null;
+        nombre: string;
+      }[] = [];
+      let offset = 0;
+      const PAGE_SIZE = 1000;
+      while (true) {
+        const { data: pageData, error: fetchError } = await supabase
+          .from('catalogo_items')
+          .select('id, categoria, subcategoria, nombre')
+          .eq('empresa_id', empresaId)
+          .range(offset, offset + PAGE_SIZE - 1);
 
-      if (fetchError) {
-        setErrorMsg(
-          `No se pudo consultar el catálogo existente: ${fetchError.message}`
-        );
-        setImporting(false);
-        return;
+        if (fetchError) {
+          setErrorMsg(
+            `No se pudo consultar el catálogo existente: ${fetchError.message}`
+          );
+          setImporting(false);
+          return;
+        }
+        if (!pageData || pageData.length === 0) break;
+        existentes.push(...pageData);
+        if (pageData.length < PAGE_SIZE) break;
+        offset += PAGE_SIZE;
       }
 
       const existingIdByKey = new Map<string, string>();
-      for (const item of existentes ?? []) {
+      for (const item of existentes) {
         const key = buildCatalogoUpsertKey(
           item.categoria ?? 'General',
-          item.nombre
+          item.nombre,
+          item.subcategoria ?? ''
         );
         if (!existingIdByKey.has(key)) {
           existingIdByKey.set(key, item.id);
@@ -389,7 +418,11 @@ export function ImportarCatalogoModal({
       const toInsert: ReturnType<typeof buildRecordPayload>[] = [];
 
       for (const row of cleanRows) {
-        const key = buildCatalogoUpsertKey(row.categoria, row.nombre);
+        const key = buildCatalogoUpsertKey(
+          row.categoria,
+          row.nombre,
+          row.subcategoria
+        );
         const existingId = existingIdByKey.get(key);
         const record = buildRecordPayload(row);
         if (existingId) {
@@ -458,7 +491,7 @@ export function ImportarCatalogoModal({
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              Vista previa editable, validación automática y actualización sin duplicados por Categoría + Nombre.
+              Vista previa editable, validación automática y actualización sin duplicados por Categoría + Subcategoría + Nombre.
             </p>
           </div>
           <button
@@ -486,19 +519,25 @@ export function ImportarCatalogoModal({
                   <strong>Precio</strong> son obligatorias. Incluye 3 ejemplos adaptados a tu giro y hoja de instrucciones.
                 </p>
                 <div className="flex flex-wrap gap-1">
-                  {UNIVERSAL_CATALOG_HEADERS.map((col, i) => (
-                    <code
-                      key={col}
-                      className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-                        i < 3
-                          ? 'border-sky-300 bg-white text-sky-900'
-                          : 'border-slate-200 bg-white/80 text-slate-600'
-                      }`}
-                    >
-                      {col}
-                      {i < 3 ? '*' : ''}
-                    </code>
-                  ))}
+                  {UNIVERSAL_CATALOG_HEADERS.map((col) => {
+                    const required =
+                      col === 'Categoria' ||
+                      col === 'Nombre' ||
+                      col === 'Precio';
+                    return (
+                      <code
+                        key={col}
+                        className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                          required
+                            ? 'border-sky-300 bg-white text-sky-900'
+                            : 'border-slate-200 bg-white/80 text-slate-600'
+                        }`}
+                      >
+                        {col}
+                        {required ? '*' : ''}
+                      </code>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -684,7 +723,7 @@ export function ImportarCatalogoModal({
                       Actualizar y agregar (sin duplicar)
                     </p>
                     <p className="mt-0.5 text-[11px] text-slate-600">
-                      Coincide por Categoría + Nombre: actualiza precios, stock y notas de los existentes, y agrega los nuevos.
+                      Coincide por Categoría + Subcategoría + Nombre: actualiza precios, stock y notas de los existentes, y agrega los nuevos.
                     </p>
                   </div>
                 </button>
@@ -724,25 +763,25 @@ export function ImportarCatalogoModal({
               {/* Tabla de vista previa de 12 columnas */}
               <div className="overflow-hidden rounded-xl border border-slate-200">
                 <div className="max-h-96 overflow-auto">
-                  <table className="w-full min-w-[1480px] text-left text-xs">
+                  <table className="w-full min-w-[1620px] text-left text-xs">
                     <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                       <tr>
                         <th className="w-10 px-2.5 py-2.5 text-center">#</th>
-                        <th className="w-40 px-2.5 py-2.5">Estado</th>
+                        <th className="w-44 px-2.5 py-2.5">Estado</th>
                         <th className="w-36 px-2.5 py-2.5">Categoria *</th>
+                        <th className="w-36 px-2.5 py-2.5">Subcategoria</th>
                         <th className="w-48 px-2.5 py-2.5">Nombre *</th>
+                        <th className="w-32 px-2.5 py-2.5">Codigo_SKU</th>
                         <th className="w-24 px-2.5 py-2.5">Precio *</th>
-                        <th className="w-28 px-2.5 py-2.5">Tipo</th>
                         <th className="w-24 px-2.5 py-2.5">Unidad</th>
                         <th className="w-24 px-2.5 py-2.5">Stock_Actual</th>
                         <th className="w-24 px-2.5 py-2.5">Stock_Minimo</th>
-                        <th className="w-24 px-2.5 py-2.5">Duracion_Min</th>
-                        <th className="w-28 px-2.5 py-2.5">Anticipo_Sug.</th>
                         <th className="w-56 px-2.5 py-2.5">Descripcion_IA</th>
                         <th className="w-44 px-2.5 py-2.5">Sugerencia_Upsell</th>
                         <th className="w-20 px-2.5 py-2.5 text-center">
                           Disponible
                         </th>
+                        <th className="w-44 px-2.5 py-2.5">Imagen_URL</th>
                         <th className="w-10 px-2.5 py-2.5 text-right">Quitar</th>
                       </tr>
                     </thead>
@@ -809,6 +848,19 @@ export function ImportarCatalogoModal({
                             <td className="px-1.5 py-1.5">
                               <input
                                 type="text"
+                                value={row.subcategoria}
+                                onChange={(e) =>
+                                  handleUpdateRow(row.uid, {
+                                    subcategoria: e.target.value,
+                                  })
+                                }
+                                placeholder="Opcional"
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs outline-none focus:border-sky-500"
+                              />
+                            </td>
+                            <td className="px-1.5 py-1.5">
+                              <input
+                                type="text"
                                 value={row.nombre}
                                 onChange={(e) =>
                                   handleUpdateRow(row.uid, {
@@ -826,6 +878,19 @@ export function ImportarCatalogoModal({
                             <td className="px-1.5 py-1.5">
                               <input
                                 type="text"
+                                value={row.codigo_sku}
+                                onChange={(e) =>
+                                  handleUpdateRow(row.uid, {
+                                    codigo_sku: e.target.value,
+                                  })
+                                }
+                                placeholder="Opcional"
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-sky-500"
+                              />
+                            </td>
+                            <td className="px-1.5 py-1.5">
+                              <input
+                                type="text"
                                 value={row.precioRaw}
                                 onChange={(e) =>
                                   handleUpdateRow(row.uid, {
@@ -836,28 +901,14 @@ export function ImportarCatalogoModal({
                                 className={`w-full rounded-lg border px-2 py-1 text-xs font-semibold outline-none focus:border-sky-500 ${
                                   row.advertencias.includes(
                                     'Precio inválido o vacío'
+                                  ) ||
+                                  row.advertencias.includes(
+                                    MSG_MULTIPLES_PRECIOS
                                   )
                                     ? 'border-rose-400 bg-rose-50'
                                     : 'border-slate-200 bg-white'
                                 }`}
                               />
-                            </td>
-                            <td className="px-1.5 py-1.5">
-                              <select
-                                value={row.tipo}
-                                onChange={(e) =>
-                                  handleUpdateRow(row.uid, {
-                                    tipo: e.target.value as TipoCatalogoItem,
-                                  })
-                                }
-                                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs outline-none focus:border-sky-500"
-                              >
-                                {TIPOS_CATALOGO_VALIDOS.map((t) => (
-                                  <option key={t} value={t}>
-                                    {t}
-                                  </option>
-                                ))}
-                              </select>
                             </td>
                             <td className="px-1.5 py-1.5">
                               <input
@@ -914,40 +965,6 @@ export function ImportarCatalogoModal({
                             </td>
                             <td className="px-1.5 py-1.5">
                               <input
-                                type="number"
-                                min="0"
-                                step="5"
-                                value={row.duracion_min}
-                                onChange={(e) =>
-                                  handleUpdateRow(row.uid, {
-                                    duracion_min: Math.max(
-                                      0,
-                                      Math.round(Number(e.target.value) || 0)
-                                    ),
-                                  })
-                                }
-                                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs outline-none focus:border-sky-500"
-                              />
-                            </td>
-                            <td className="px-1.5 py-1.5">
-                              <input
-                                type="number"
-                                min="0"
-                                step="0.01"
-                                value={row.anticipo_sugerido}
-                                onChange={(e) =>
-                                  handleUpdateRow(row.uid, {
-                                    anticipo_sugerido: Math.max(
-                                      0,
-                                      Number(e.target.value) || 0
-                                    ),
-                                  })
-                                }
-                                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs outline-none focus:border-sky-500"
-                              />
-                            </td>
-                            <td className="px-1.5 py-1.5">
-                              <input
                                 type="text"
                                 value={row.descripcion_ia}
                                 onChange={(e) =>
@@ -983,6 +1000,19 @@ export function ImportarCatalogoModal({
                                 }
                                 aria-label="Disponible"
                                 className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                              />
+                            </td>
+                            <td className="px-1.5 py-1.5">
+                              <input
+                                type="url"
+                                value={row.imagen_url}
+                                onChange={(e) =>
+                                  handleUpdateRow(row.uid, {
+                                    imagen_url: e.target.value,
+                                  })
+                                }
+                                placeholder="https://... (opcional)"
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs outline-none focus:border-sky-500"
                               />
                             </td>
                             <td className="px-1.5 py-1.5 text-right">

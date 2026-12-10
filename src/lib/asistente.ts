@@ -637,12 +637,15 @@ function buscarProductosEnCatalogo(
       item.descripcion_ia ?? item.descripcion ?? ''
     );
     const catNorm = normalizarTextoAsistente(item.categoria ?? '');
+    const subcatNorm = normalizarTextoAsistente(item.subcategoria ?? '');
+    const skuNorm = normalizarTextoAsistente(item.codigo_sku ?? '');
     const { variantes } = getPrecioYVariantesItem(item);
     const variantesNorm = normalizarTextoAsistente(
       variantes.map((v) => v.etiqueta).join(' ')
     );
 
-    const combined = `${nombreNorm} ${catNorm} ${descNorm} ${variantesNorm}`.trim();
+    const combined =
+      `${nombreNorm} ${catNorm} ${subcatNorm} ${skuNorm} ${descNorm} ${variantesNorm}`.trim();
     const combinedTokens = combined.split(' ').filter(Boolean);
 
     let score = 0;
@@ -1336,7 +1339,8 @@ export function generarRespuestaAsistente(
 export function detectarAdjuntosAsistente(
   rawQuery: string,
   ctx: AsistenteContext,
-  chipId?: AsistenteChipId
+  chipId?: AsistenteChipId,
+  options?: { skipProductos?: boolean }
 ): Partial<AsistenteReply> {
   if (chipId === 'horarios') {
     return {
@@ -1466,9 +1470,11 @@ export function detectarAdjuntosAsistente(
     adjuntos.catalogos = ctx.identidad.catalogos_visuales;
   }
 
-  const productos = buscarProductosEnCatalogo(rawQuery, ctx.catalogo);
-  if (productos.length > 0) {
-    adjuntos.productos = productos;
+  if (!options?.skipProductos) {
+    const productos = buscarProductosEnCatalogo(rawQuery, ctx.catalogo);
+    if (productos.length > 0) {
+      adjuntos.productos = productos;
+    }
   }
 
   return adjuntos;
@@ -1520,7 +1526,7 @@ export function buildChatXireContextPayload(params: {
 
   const catalogoCompacto = catalogo
     .filter((item) => item.disponible !== false)
-    .slice(0, 140)
+    .slice(0, 240)
     .map((item) => {
       const { precioBase, tieneVariantes, variantes } =
         getPrecioYVariantesItem(item);
@@ -1533,6 +1539,12 @@ export function buildChatXireContextPayload(params: {
         id: item.id,
         nombre: item.nombre,
         categoria: item.categoria?.trim() || 'General',
+        ...(item.subcategoria?.trim()
+          ? { subcategoria: item.subcategoria.trim() }
+          : {}),
+        ...(item.codigo_sku?.trim()
+          ? { codigo_sku: item.codigo_sku.trim() }
+          : {}),
         tipo: item.tipo ?? 'producto',
         precio: precioBase,
         precioTexto: tieneVariantes

@@ -173,6 +173,8 @@ export function CatalogoSection({
   const [nombre, setNombre] = useState('');
   const [descripcion, setDescripcion] = useState('');
   const [categoria, setCategoria] = useState('General');
+  const [subcategoria, setSubcategoria] = useState('');
+  const [codigoSku, setCodigoSku] = useState('');
   const [imagenUrl, setImagenUrl] = useState('');
   const [precio, setPrecio] = useState('');
   const [costoInsumo, setCostoInsumo] = useState('0');
@@ -237,7 +239,10 @@ export function CatalogoSection({
       return (
         item.nombre.toLowerCase().includes(q) ||
         (item.descripcion?.toLowerCase().includes(q) ?? false) ||
-        (item.categoria?.toLowerCase().includes(q) ?? false)
+        (item.descripcion_ia?.toLowerCase().includes(q) ?? false) ||
+        (item.categoria?.toLowerCase().includes(q) ?? false) ||
+        (item.subcategoria?.toLowerCase().includes(q) ?? false) ||
+        (item.codigo_sku?.toLowerCase().includes(q) ?? false)
       );
     });
   }, [catalogo, categoriaFiltro, estadoFiltro, giroMaestro, searchTerm]);
@@ -265,6 +270,8 @@ export function CatalogoSection({
     setNombre('');
     setDescripcion('');
     setCategoria('General');
+    setSubcategoria('');
+    setCodigoSku('');
     setImagenUrl('');
     setPrecio('');
     setCostoInsumo('0');
@@ -284,6 +291,8 @@ export function CatalogoSection({
     setNombre(item.nombre);
     setDescripcion(item.descripcion ?? '');
     setCategoria(item.categoria ?? 'General');
+    setSubcategoria(item.subcategoria ?? '');
+    setCodigoSku(item.codigo_sku ?? '');
     setImagenUrl(item.imagen_url ?? '');
     setPrecio(String(item.precio));
     setCostoInsumo(String(item.costo_insumo ?? 0));
@@ -403,6 +412,8 @@ export function CatalogoSection({
       descripcion: descripcion.trim() || null,
       descripcion_ia: descripcion.trim() || '',
       categoria: cleanCategoria,
+      subcategoria: subcategoria.trim() || null,
+      codigo_sku: codigoSku.trim() || null,
       imagen_url: imagenUrl.trim() || null,
       precio: precioFinal,
       costo_insumo: numCosto,
@@ -1557,6 +1568,11 @@ export function CatalogoSection({
                               <p className="font-semibold text-slate-900">
                                 {item.nombre}
                               </p>
+                              {item.codigo_sku?.trim() && (
+                                <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                                  {item.codigo_sku.trim()}
+                                </span>
+                              )}
                               {item.tipo && item.tipo !== 'producto' && (
                                 <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-indigo-700">
                                   {item.tipo}
@@ -1572,9 +1588,16 @@ export function CatalogoSection({
                         </div>
                       </td>
                       <td className="px-5 py-3.5">
-                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                          {item.categoria || 'General'}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                            {item.categoria || 'General'}
+                          </span>
+                          {item.subcategoria?.trim() && (
+                            <span className="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">
+                              {item.subcategoria.trim()}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-5 py-3.5 font-bold text-slate-900">
                         {tieneVariantes ? (
@@ -1907,23 +1930,49 @@ export function CatalogoSection({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700">
-                  Categoría
-                </label>
-                <input
-                  type="text"
-                  list="xire-categorias-list"
-                  value={categoria}
-                  onChange={(e) => setCategoria(e.target.value)}
-                  placeholder="Ej. Alimentos, Bebidas, Servicios"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                />
-                <datalist id="xire-categorias-list">
-                  {CATEGORIAS_SUGERIDAS.map((c) => (
-                    <option key={c} value={c} />
-                  ))}
-                </datalist>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Categoría
+                  </label>
+                  <input
+                    type="text"
+                    list="xire-categorias-list"
+                    value={categoria}
+                    onChange={(e) => setCategoria(e.target.value)}
+                    placeholder="Ej. Caballero, Pizzas"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                  <datalist id="xire-categorias-list">
+                    {CATEGORIAS_SUGERIDAS.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Subcategoría (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={subcategoria}
+                    onChange={(e) => setSubcategoria(e.target.value)}
+                    placeholder="Ej. 100ml · 50%, Grande"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Código SKU (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={codigoSku}
+                    onChange={(e) => setCodigoSku(e.target.value)}
+                    placeholder="Ej. CAB-100-50"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2 font-mono text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
               </div>
 
               {/* Foto del producto */}
