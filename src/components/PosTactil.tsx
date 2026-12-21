@@ -729,6 +729,85 @@ export function PosTactil({
     setSubmitting(false);
     onOrderCreated?.(createdOrden, folioTicket);
   }
+  async function handleCobrarConStripe() {
+    if (!canOperate) return;
+    setPosError(null);
+    setPosSuccess(null);
+
+    if (ticketLines.length === 0) {
+      setPosError('Toca al menos un artículo del catálogo para armar el ticket.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const folioTicket = generarFolioTicket(ordenesHoyCount);
+      const itemsPayload: OrdenItemDetalle[] = ticketLines.map((line) => ({
+        item_id: line.item.id,
+        nombre: line.concepto,
+        precio: line.precioUnitario,
+        cantidad: line.cantidad,
+        subtotal: Math.round(line.precioUnitario * line.cantidad * 100) / 100,
+        ...(line.varianteEtiqueta ? { variante: line.varianteEtiqueta } : {}),
+      }));
+
+      // 1. Crea la orden como pendiente en Supabase para tener su orden_id
+      const { data: createdOrden, error: insertError } = await supabase
+        .from('ordenes')
+        .insert({
+          empresa_id: empresaId,
+          folio_ticket: folioTicket,
+          estado: 'pendiente',
+          estado_estacion: 'nuevo',
+          origen: 'pos',
+          tipo_entrega: 'mostrador',
+          cliente_nombre: clienteNombre.trim() || null,
+          cliente_celular: extraerDiezDigitosMX(clienteCelular.trim()) || null,
+          metodo_pago: 'tarjeta',
+          estatus_pago: 'pendiente',
+          items: itemsPayload as unknown as Json,
+          detalles_json: { medio_pago_digital: 'stripe' } as Json,
+          subtotal: totalTicket,
+          total: totalTicket,
+          notas: notasTicket.trim() || null,
+          creado_por: perfil.id,
+        })
+        .select()
+        .single();
+
+      if (insertError || !createdOrden) {
+        throw new Error(insertError?.message ?? 'No se pudo crear la orden en Supabase.');
+      }
+
+      // 2. Llama a tu endpoint /api/stripe-checkout en Vercel
+      const response = await fetch('/api/stripe-checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ordenId: createdOrden.id,
+          folioTicket,
+          empresaId,
+          monto: totalTicket,
+          items: itemsPayload,
+          clienteNombre: clienteNombre.trim() || 'Cliente XIRE',
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || !data?.url) {
+        throw new Error(data?.error ?? 'No se pudo generar el link de pago de Stripe.');
+      }
+
+      // 3. Redirige a Stripe Checkout
+      window.location.href = data.url;
+    } catch (err) {
+      setPosError(
+        err instanceof Error ? err.message : 'Error al conectar con Stripe.'
+      );
+      setSubmitting(false);
+    }
+  }
 
   const mostrarBarraBusqueda = itemsDisponibles.length > 0;
   const showCuentaReceptora =
@@ -1623,6 +1702,14 @@ export function PosTactil({
                       : 'Registrar orden pendiente de pago'}
                 </>
               )}
+            </button><button
+              type="button"
+              onClick={() => void handleCobrarConStripe()}
+              disabled={!canOperate || submitting || ticketLines.length === 0}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-indigo-600 bg-indigo-50 px-4 py-2.5 text-sm font-bold text-indigo-700 transition hover:bg-indigo-100 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-55"
+            >
+              <CreditCard className="h-4 w-4" />
+              Cobrar en línea con Stripe ({formatearMonedaMXN(totalTicket)})
             </button>
           </div>
         </form>
