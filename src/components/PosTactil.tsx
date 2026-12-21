@@ -784,12 +784,13 @@ export function PosTactil({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ordenId: createdOrden.id,
-          folioTicket,
-          empresaId,
-          monto: totalTicket,
-          items: itemsPayload,
-          clienteNombre: clienteNombre.trim() || 'Cliente XIRE',
+         
+          empresa_id: empresaId,
+       orden_id: createdOrden.id,
+       folio_ticket: folioTicket,
+       monto_mxn: totalTicket,
+       items: itemsPayload,
+       cliente_nombre: clienteNombre.trim() || 'Cliente XIRE',
         }),
       });
 
