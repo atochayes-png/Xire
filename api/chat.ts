@@ -198,16 +198,15 @@ interface ChatXireRequestBody {
 }
 
 const GEMINI_MODEL_FALLBACK_CHAIN = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
+  'gemini-3.8-flash',
+  'gemini-3.7-flash',
 ] as const;
 const GEMINI_MODELS_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/models';
 const DISCOVERY_TRIGGER_STATUSES = new Set([
   400, 404, 429, 500, 502, 503, 504,
 ]);
-const GEMINI_REQUEST_TIMEOUT_MS = 8_000;
+const GEMINI_REQUEST_TIMEOUT_MS = 20_000;
 const GEMINI_TOTAL_BUDGET_MS = 24_500;
 const DISCOVER_TIMEOUT_MS = 3_500;
 const SUPABASE_FETCH_TIMEOUT_MS = 4_500;
