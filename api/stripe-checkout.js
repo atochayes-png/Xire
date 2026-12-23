@@ -64,12 +64,12 @@ export default async function handler(req, res) {
           quantity: 1,
         },
       ],
-      payment_intent_data: {
-        application_fee_amount: applicationFeeAmount,
-        transfer_data: {
-          destination: empresa.stripe_account_id,
-        },
-      },
+    //  payment_intent_data: {
+    //    application_fee_amount: applicationFeeAmount,
+    //    transfer_data: {
+    //      destination: empresa.stripe_account_id,
+    //    },
+    //  },
       metadata: {
         empresa_id: String(empresa_id),
         ...(orden_id ? { orden_id: String(orden_id) } : {}),
