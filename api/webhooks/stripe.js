@@ -46,12 +46,16 @@ export default async function handler(req, res) {
     const ordenId = session.metadata?.orden_id;
 
     if (ordenId) {
-      await supabase
+      const { error: updateError } = await supabase
         .from('ordenes')
-        .update({ estado: 'pagada', stripe_session_id: session.id })
+        .update({
+          estatus_pago: 'pagado',
+        })
         .eq('id', ordenId);
+
+      if (updateError) {
+        console.error('Error actualizando orden en Supabase:', updateError);
+        return res.status(500).json({ error: updateError.message });
+      }
     }
   }
-
-  return res.status(200).json({ received: true });
-}
