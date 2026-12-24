@@ -85,12 +85,12 @@ export default async function handler(req, res) {
       body: JSON.stringify({
         name: String(nombre_comercial || razon_social).trim(),
         legal_name: String(razon_social).toUpperCase().trim(),
-        tax_id: String(rfc).toUpperCase().trim(),
+        
         tax_system: String(regimen_fiscal).trim(),
         address: {
           zip: String(codigo_postal).trim(),
         },
-        email: email || undefined,
+        
       }),
     });
 
