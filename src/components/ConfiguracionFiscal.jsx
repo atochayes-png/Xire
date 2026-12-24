@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { supabase } from '../supabaseClient'; // Ajusta la ruta si tu cliente de Supabase está en otro archivo
+import { supabase } from '../lib/supabase';
 
 const REGIMENES = [
   { codigo: '601', label: '601 - General de Ley Personas Morales' },
