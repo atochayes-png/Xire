@@ -49,12 +49,13 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'El total de la orden debe ser mayor a 0.' });
     }
 
-    // Usa la API Key propia de la empresa si ya tiene organización hija; si no, usa la principal de XIRE
-    const facturapiKey =
-      orden.empresas?.facturapi_api_key || process.env.FACTURAPI_API_KEY;
+    // Aislamiento fiscal: solo se factura usando la llave propia de la empresa
+    const facturapiKey = orden.empresas?.facturapi_api_key;
 
     if (!facturapiKey) {
-      return res.status(500).json({ error: 'Falta FACTURAPI_API_KEY en Vercel.' });
+      return res.status(400).json({
+        error: 'Este negocio aún no ha configurado sus datos fiscales para facturar.',
+      });
     }
 
     // 2. Mapear forma de pago según lo guardado en ordenes.metodo_pago
