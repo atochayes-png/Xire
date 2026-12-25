@@ -2047,7 +2047,4 @@ export function ConfiguracionSection({
     </div>
   );
 }
-      </form>
-    </div>
-  );
-}
+    
