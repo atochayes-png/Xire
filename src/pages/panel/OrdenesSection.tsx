@@ -479,6 +479,8 @@ export function OrdenesSection({
   const [mostrarCerradasTaller, setMostrarCerradasTaller] = useState(false);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [boardError, setBoardError] = useState<string | null>(null);
+  const [facturandoOrderId, setFacturandoOrderId] = useState<string | null>(null);
+  const [boardSuccess, setBoardSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (!tabsDisponibles.some((t) => t.id === activeTab)) {
@@ -707,7 +709,43 @@ export function OrdenesSection({
     await onRefreshData();
     setUpdatingOrderId(null);
   }
+async function handleFacturarOrden(orden: Orden) {
+    if (!canOperate || orden.estatus_pago !== 'pagado') return;
+    setFacturandoOrderId(orden.id);
+    setBoardError(null);
+    setBoardSuccess(null);
 
+    try {
+      const res = await fetch('/api/facturar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          empresa_id: empresaId,
+          orden_id: orden.id,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data?.error || data?.message || 'No se pudo emitir la factura.'
+        );
+      }
+
+      setBoardSuccess(
+        `Factura generada correctamente para ${orden.folio_ticket}.`
+      );
+      await onRefreshData();
+    } catch (err) {
+      setBoardError(
+        err instanceof Error
+          ? err.message
+          : 'Error inesperado al facturar la orden.'
+      );
+    } finally {
+      setFacturandoOrderId(null);
+    }
+  }
   const headerTitulo = GIROS_CONFIG[giroMaestro].etiquetasSidebar.ordenes.label;
 
   return (
@@ -1190,7 +1228,12 @@ export function OrdenesSection({
               <span>{boardError}</span>
             </div>
           )}
-
+{boardSuccess && (
+            <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{boardSuccess}</span>
+            </div>
+          )}
           {ordenesFiltradas.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white py-14 text-center shadow-xs">
               <Receipt className="mx-auto h-8 w-8 text-slate-300" />
@@ -1515,7 +1558,23 @@ export function OrdenesSection({
                               Marcar pagado
                             </button>
                           )}
-
+{orden.estatus_pago === 'pagado' && (
+                            <button
+                              type="button"
+                              disabled={facturandoOrderId === orden.id}
+                              onClick={() => void handleFacturarOrden(orden)}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 disabled:opacity-60"
+                            >
+                              {facturandoOrderId === orden.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <>
+                                  <Receipt className="h-3.5 w-3.5" />
+                                  Facturar
+                                </>
+                              )}
+                            </button>
+                          )}
                           {siguiente && (
                             <button
                               type="button"
