@@ -6,6 +6,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+import ConfiguracionFiscal from '../../components/ConfiguracionFiscal';
 import {
   AlertCircle,
   Banknote,
@@ -2037,6 +2038,15 @@ export function ConfiguracionSection({
             </button>
           </div>
         )}
+       </form>
+      {esDueno && empresa?.id && (
+        <div className="mt-8">
+          <ConfiguracionFiscal empresaId={empresa.id} />
+        </div>
+      )}
+    </div>
+  );
+}
       </form>
     </div>
   );
