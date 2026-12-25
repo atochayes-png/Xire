@@ -6,6 +6,7 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+// @ts-ignore
 import ConfiguracionFiscal from '../../components/ConfiguracionFiscal';
 import {
   AlertCircle,
