@@ -1595,23 +1595,29 @@ function abrirModalFactura(orden: Orden) {
                               Marcar pagado
                             </button>
                           )}
-{orden.estatus_pago === 'pagado' && (
-                            <button
-                              type="button"
-                              disabled={facturandoOrderId === orden.id}
-                              onClick={() => abrirModalFactura(orden)}
-                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 disabled:opacity-60"
-                            >
-                              {facturandoOrderId === orden.id ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <>
-                                  <Receipt className="h-3.5 w-3.5" />
-                                  Facturar
-                                </>
-                              )}
-                            </button>
-                          )}
+{orden.estatus_pago === 'pagado' &&
+                            (orden.facturado ? (
+                              <span className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Facturado
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={facturandoOrderId === orden.id}
+                                onClick={() => abrirModalFactura(orden)}
+                                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 disabled:opacity-60"
+                              >
+                                {facturandoOrderId === orden.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <>
+                                    <Receipt className="h-3.5 w-3.5" />
+                                    Facturar
+                                  </>
+                                )}
+                              </button>
+                            ))}
                           {siguiente && (
                             <button
                               type="button"
@@ -1759,10 +1765,7 @@ function abrirModalFactura(orden: Orden) {
                     Uso CFDI
                   </label>
                   <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Uso CFDI
-                  </label>
-                  <select
+                  
                     required
                     value={datosFactura.uso_cfdi}
                     onChange={(e) =>
