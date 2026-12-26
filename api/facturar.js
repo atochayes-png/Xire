@@ -65,8 +65,59 @@ export default async function handler(req, res) {
     else if (metodo.includes('transferencia')) paymentForm = '03';
     else if (metodo.includes('debito') || metodo.includes('débito')) paymentForm = '28';
 
-    // 3. Armar factura CFDI 4.0 para Facturapi
-    const folio = orden.folio_ticket || orden.id;
+   // 3. Desglosar productos reales si existen en la orden; si no, usar concepto genérico
+    const rawItems = Array.isArray(orden.items)
+      ? orden.items
+      : Array.isArray(orden.detalles)
+      ? orden.detalles
+      : [];
+
+    const invoiceItems =
+      rawItems.length > 0
+        ? rawItems.map((item) => {
+            const cantidad = Number(item.cantidad || item.quantity || 1);
+            const precioUnitario = Number(
+              item.precio_unitario ?? item.precio ?? item.price ?? 0
+            );
+            const ivaRate =
+              typeof item.iva_rate === 'number' ? item.iva_rate : 0.16;
+
+            return {
+              quantity: cantidad > 0 ? cantidad : 1,
+              product: {
+                description: String(
+                  item.nombre || item.descripcion || item.description || `Producto ${folio}`
+                ).trim(),
+                product_key: String(item.clave_prod_serv || '01010101').trim(),
+                price: precioUnitario > 0 ? precioUnitario : montoTotal,
+                tax_included: true,
+                taxes: [
+                  {
+                    type: 'IVA',
+                    rate: ivaRate,
+                  },
+                ],
+              },
+            };
+          })
+        : [
+            {
+              quantity: 1,
+              product: {
+                description: `Consumo / Pedido ${folio}`,
+                product_key: '01010101',
+                price: montoTotal,
+                tax_included: true,
+                taxes: [
+                  {
+                    type: 'IVA',
+                    rate: 0.16,
+                  },
+                ],
+              },
+            },
+          ];
+
     const invoicePayload = {
       customer: {
         legal_name: String(cliente.razon_social || '').toUpperCase().trim(),
@@ -77,17 +128,7 @@ export default async function handler(req, res) {
           zip: String(cliente.codigo_postal || '').trim(),
         },
       },
-      items: [
-        {
-          quantity: 1,
-          product: {
-            description: `Consumo / Pedido ${folio}`,
-            product_key: '01010101', // Clave genérica SAT para pruebas
-            price: montoTotal,
-            tax_included: true,
-          },
-        },
-      ],
+      items: invoiceItems,
       use: cliente.uso_cfdi || 'S01',
       payment_form: paymentForm,
       payment_method: 'PUE',
