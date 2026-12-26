@@ -1597,10 +1597,26 @@ function abrirModalFactura(orden: Orden) {
                           )}
 {orden.estatus_pago === 'pagado' &&
                             (orden.facturado ? (
-                              <span className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700">
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                Facturado
-                              </span>
+                             <div className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-700">
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                <span>Facturado</span>
+                                <a
+                                  href={`/api/descargar-factura?orden_id=${orden.id}&formato=pdf`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="ml-1 rounded-md bg-white px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100"
+                                >
+                                  PDF
+                                </a>
+                                <a
+                                  href={`/api/descargar-factura?orden_id=${orden.id}&formato=xml`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="rounded-md bg-white px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100"
+                                >
+                                  XML
+                                </a>
+                              </div>
                             ) : (
                               <button
                                 type="button"
