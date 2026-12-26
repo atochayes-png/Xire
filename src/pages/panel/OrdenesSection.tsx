@@ -1764,7 +1764,7 @@ function abrirModalFactura(orden: Orden) {
                   <label className="block text-xs font-semibold text-slate-700">
                     Uso CFDI
                   </label>
-                  <div>
+                  <select
                   
                     required
                     value={datosFactura.uso_cfdi}
@@ -1783,7 +1783,7 @@ function abrirModalFactura(orden: Orden) {
                     <option value="CP01">CP01 - Pagos</option>
                   </select>
                 </div>
-                </div>
+              
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">
                     Correo (opcional)
