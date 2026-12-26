@@ -766,6 +766,38 @@ async function handleEnviarFacturaCorreo(orden: Orden) {
       );
     }
   }
+  async function handleCancelarFactura(orden: Orden) {
+    const confirmar = window.confirm(
+      `¿Seguro que deseas cancelar la factura de ${orden.folio_ticket}? (Se usará motivo SAT 02 - Comprobante emitido con errores sin relación)`
+    );
+    if (!confirmar) return;
+
+    setBoardError(null);
+    setBoardSuccess(null);
+
+    try {
+      const res = await fetch('/api/cancelar-factura', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orden_id: orden.id,
+          motivo: '02',
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'No se pudo cancelar la factura.');
+      }
+
+      setBoardSuccess(`Factura de ${orden.folio_ticket} cancelada correctamente.`);
+      await onRefreshData();
+    } catch (err) {
+      setBoardError(
+        err instanceof Error ? err.message : 'Error al cancelar la factura.'
+      );
+    }
+  }
   async function handleFacturarOrden(e: React.FormEvent) {
     e.preventDefault();
     if (!ordenAFacturar) return;
@@ -1652,6 +1684,13 @@ async function handleEnviarFacturaCorreo(orden: Orden) {
                                   className="rounded-md bg-white px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100"
                                 >
                                   Correo
+                                </button>
+                               <button
+                                  type="button"
+                                  onClick={() => void handleCancelarFactura(orden)}
+                                  className="rounded-md bg-white px-1.5 py-0.5 text-[10px] font-extrabold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-50"
+                                >
+                                  Cancelar
                                 </button>
                               </div>
                             ) : (
