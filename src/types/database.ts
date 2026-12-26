@@ -366,6 +366,9 @@ export interface Database {
           cliente_celular: string | null;
           metodo_pago: MetodoPago;
           estatus_pago: EstatusPagoOrden;
+          facturado?: boolean | null;
+          facturapi_id?: string | null;
+          factura_uuid?: string | null;
           items: Json;
           detalles_json: Json;
           subtotal: number;
@@ -392,6 +395,9 @@ export interface Database {
           cliente_celular?: string | null;
           metodo_pago?: MetodoPago;
           estatus_pago?: EstatusPagoOrden;
+          facturado?: boolean | null;
+          facturapi_id?: string | null;
+          factura_uuid?: string | null;
           items?: Json;
           detalles_json?: Json;
           subtotal?: number;
@@ -418,6 +424,9 @@ export interface Database {
           cliente_celular?: string | null;
           metodo_pago?: MetodoPago;
           estatus_pago?: EstatusPagoOrden;
+          facturado?: boolean | null;
+          facturapi_id?: string | null;
+          factura_uuid?: string | null;
           items?: Json;
           detalles_json?: Json;
           subtotal?: number;
