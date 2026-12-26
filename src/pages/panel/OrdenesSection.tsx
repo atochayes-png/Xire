@@ -490,15 +490,7 @@ export function OrdenesSection({
     email: '',
     uso_cfdi: 'S01',
   });
-  const [ordenAFacturar, setOrdenAFacturar] = useState<Orden | null>(null);
-  const [datosFactura, setDatosFactura] = useState({
-    razon_social: 'PUBLICO EN GENERAL',
-    rfc: 'XAXX010101000',
-    regimen_fiscal: '616',
-    codigo_postal: '',
-    email: '',
-    uso_cfdi: 'S01',
-  });
+  
 
   useEffect(() => {
     if (!tabsDisponibles.some((t) => t.id === activeTab)) {
