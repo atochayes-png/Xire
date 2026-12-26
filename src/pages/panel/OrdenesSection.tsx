@@ -1731,10 +1731,8 @@ function abrirModalFactura(orden: Orden) {
                   <label className="block text-xs font-semibold text-slate-700">
                     Régimen Fiscal
                   </label>
-                  <input
-                    type="text"
+                 <select
                     required
-                    placeholder="616"
                     value={datosFactura.regimen_fiscal}
                     onChange={(e) =>
                       setDatosFactura((prev) => ({
@@ -1742,8 +1740,16 @@ function abrirModalFactura(orden: Orden) {
                         regimen_fiscal: e.target.value,
                       }))
                     }
-                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500"
-                  />
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-sky-500"
+                  >
+                    <option value="616">616 - Sin obligaciones fiscales</option>
+                    <option value="601">601 - General de Ley Personas Morales</option>
+                    <option value="612">612 - Personas Físicas con Actividad Empresarial</option>
+                    <option value="626">626 - Régimen Simplificado de Confianza (RESICO)</option>
+                    <option value="605">605 - Sueldos y Salarios</option>
+                    <option value="606">606 - Arrendamiento</option>
+                    <option value="625">625 - Plataformas Tecnológicas</option>
+                  </select>
                 </div>
               </div>
 
@@ -1752,19 +1758,28 @@ function abrirModalFactura(orden: Orden) {
                   <label className="block text-xs font-semibold text-slate-700">
                     Uso CFDI
                   </label>
-                  <input
-                    type="text"
+                  <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Uso CFDI
+                  </label>
+                  <select
                     required
-                    placeholder="S01"
                     value={datosFactura.uso_cfdi}
                     onChange={(e) =>
                       setDatosFactura((prev) => ({
                         ...prev,
-                        uso_cfdi: e.target.value.toUpperCase(),
+                        uso_cfdi: e.target.value,
                       }))
                     }
-                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm uppercase outline-none focus:border-sky-500"
-                  />
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-sky-500"
+                  >
+                    <option value="S01">S01 - Sin efectos fiscales</option>
+                    <option value="G03">G03 - Gastos en general</option>
+                    <option value="G01">G01 - Adquisición de mercancías</option>
+                    <option value="G02">G02 - Devoluciones, descuentos o bonificaciones</option>
+                    <option value="CP01">CP01 - Pagos</option>
+                  </select>
+                </div>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">
