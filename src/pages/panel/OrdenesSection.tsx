@@ -481,6 +481,24 @@ export function OrdenesSection({
   const [boardError, setBoardError] = useState<string | null>(null);
   const [facturandoOrderId, setFacturandoOrderId] = useState<string | null>(null);
   const [boardSuccess, setBoardSuccess] = useState<string | null>(null);
+  const [ordenAFacturar, setOrdenAFacturar] = useState<Orden | null>(null);
+  const [datosFactura, setDatosFactura] = useState({
+    razon_social: 'PUBLICO EN GENERAL',
+    rfc: 'XAXX010101000',
+    regimen_fiscal: '616',
+    codigo_postal: '',
+    email: '',
+    uso_cfdi: 'S01',
+  });
+  const [ordenAFacturar, setOrdenAFacturar] = useState<Orden | null>(null);
+  const [datosFactura, setDatosFactura] = useState({
+    razon_social: 'PUBLICO EN GENERAL',
+    rfc: 'XAXX010101000',
+    regimen_fiscal: '616',
+    codigo_postal: '',
+    email: '',
+    uso_cfdi: 'S01',
+  });
 
   useEffect(() => {
     if (!tabsDisponibles.some((t) => t.id === activeTab)) {
@@ -709,9 +727,28 @@ export function OrdenesSection({
     await onRefreshData();
     setUpdatingOrderId(null);
   }
-async function handleFacturarOrden(orden: Orden) {
+function abrirModalFactura(orden: Orden) {
     if (!canOperate || orden.estatus_pago !== 'pagado') return;
-    setFacturandoOrderId(orden.id);
+    setBoardError(null);
+    setBoardSuccess(null);
+    setDatosFactura({
+      razon_social: orden.cliente_nombre
+        ? orden.cliente_nombre.toUpperCase()
+        : 'PUBLICO EN GENERAL',
+      rfc: 'XAXX010101000',
+      regimen_fiscal: '616',
+      codigo_postal: '',
+      email: '',
+      uso_cfdi: 'S01',
+    });
+    setOrdenAFacturar(orden);
+  }
+
+  async function handleFacturarOrden(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ordenAFacturar) return;
+
+    setFacturandoOrderId(ordenAFacturar.id);
     setBoardError(null);
     setBoardSuccess(null);
 
@@ -720,8 +757,15 @@ async function handleFacturarOrden(orden: Orden) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          empresa_id: empresaId,
-          orden_id: orden.id,
+          orden_id: ordenAFacturar.id,
+          cliente: {
+            razon_social: datosFactura.razon_social,
+            rfc: datosFactura.rfc,
+            regimen_fiscal: datosFactura.regimen_fiscal,
+            codigo_postal: datosFactura.codigo_postal,
+            email: datosFactura.email || undefined,
+            uso_cfdi: datosFactura.uso_cfdi,
+          },
         }),
       });
 
@@ -733,8 +777,9 @@ async function handleFacturarOrden(orden: Orden) {
       }
 
       setBoardSuccess(
-        `Factura generada correctamente para ${orden.folio_ticket}.`
+        `Factura generada correctamente para ${ordenAFacturar.folio_ticket}.`
       );
+      setOrdenAFacturar(null);
       await onRefreshData();
     } catch (err) {
       setBoardError(
@@ -1562,7 +1607,7 @@ async function handleFacturarOrden(orden: Orden) {
                             <button
                               type="button"
                               disabled={facturandoOrderId === orden.id}
-                              onClick={() => void handleFacturarOrden(orden)}
+                              onClick={() => abrirModalFactura(orden)}
                               className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 transition hover:bg-sky-100 disabled:opacity-60"
                             >
                               {facturandoOrderId === orden.id ? (
@@ -1622,6 +1667,155 @@ async function handleFacturarOrden(orden: Orden) {
             </div>
           )}
         </section>
+      )}
+      {ordenAFacturar && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-lg font-bold text-slate-900">
+              Facturar {ordenAFacturar.folio_ticket}
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Total: <strong>{formatearMonedaMXN(ordenAFacturar.total)}</strong>
+            </p>
+
+            <form onSubmit={(e) => void handleFacturarOrden(e)} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  RFC
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={datosFactura.rfc}
+                  onChange={(e) =>
+                    setDatosFactura((prev) => ({
+                      ...prev,
+                      rfc: e.target.value.toUpperCase(),
+                    }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm uppercase outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Razón Social / Nombre
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={datosFactura.razon_social}
+                  onChange={(e) =>
+                    setDatosFactura((prev) => ({
+                      ...prev,
+                      razon_social: e.target.value.toUpperCase(),
+                    }))
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm uppercase outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Código Postal
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={5}
+                    placeholder="Ej. 97000"
+                    value={datosFactura.codigo_postal}
+                    onChange={(e) =>
+                      setDatosFactura((prev) => ({
+                        ...prev,
+                        codigo_postal: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Régimen Fiscal
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="616"
+                    value={datosFactura.regimen_fiscal}
+                    onChange={(e) =>
+                      setDatosFactura((prev) => ({
+                        ...prev,
+                        regimen_fiscal: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Uso CFDI
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="S01"
+                    value={datosFactura.uso_cfdi}
+                    onChange={(e) =>
+                      setDatosFactura((prev) => ({
+                        ...prev,
+                        uso_cfdi: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm uppercase outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Correo (opcional)
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="cliente@correo.com"
+                    value={datosFactura.email}
+                    onChange={(e) =>
+                      setDatosFactura((prev) => ({
+                        ...prev,
+                        email: e.target.value,
+                      }))
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-5 flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setOrdenAFacturar(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={facturandoOrderId === ordenAFacturar.id}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-60"
+                >
+                  {facturandoOrderId === ordenAFacturar.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    'Emitir factura'
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );
