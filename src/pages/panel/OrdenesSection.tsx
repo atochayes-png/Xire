@@ -735,7 +735,37 @@ function abrirModalFactura(orden: Orden) {
     });
     setOrdenAFacturar(orden);
   }
+async function handleEnviarFacturaCorreo(orden: Orden) {
+    const email = window.prompt(
+      `Ingresa el correo para enviar la factura ${orden.folio_ticket}:`
+    );
+    if (!email || !email.trim()) return;
 
+    setBoardError(null);
+    setBoardSuccess(null);
+
+    try {
+      const res = await fetch('/api/enviar-factura', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orden_id: orden.id,
+          email: email.trim(),
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'No se pudo enviar el correo.');
+      }
+
+      setBoardSuccess(`Factura ${orden.folio_ticket} enviada a ${email.trim()}.`);
+    } catch (err) {
+      setBoardError(
+        err instanceof Error ? err.message : 'Error al enviar la factura.'
+      );
+    }
+  }
   async function handleFacturarOrden(e: React.FormEvent) {
     e.preventDefault();
     if (!ordenAFacturar) return;
@@ -1616,6 +1646,13 @@ function abrirModalFactura(orden: Orden) {
                                 >
                                   XML
                                 </a>
+                               <button
+                                  type="button"
+                                  onClick={() => void handleEnviarFacturaCorreo(orden)}
+                                  className="rounded-md bg-white px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-800 ring-1 ring-emerald-200 hover:bg-emerald-100"
+                                >
+                                  Correo
+                                </button>
                               </div>
                             ) : (
                               <button
